@@ -36,6 +36,7 @@ use tokio::task::JoinSet;
 use self::connections::{ConnectionTracker, Hold};
 use self::monitor::MonitorFeed;
 use self::notices::NoticeLog;
+use crate::attachments::Imports;
 use crate::config::config_values::Network as NetworkConfig;
 use crate::messages;
 use crate::network::NetworkControl;
@@ -108,6 +109,8 @@ impl Drop for SockGuard {
 ///  - `monitor`: Sources of the monitor feed
 ///  - `first`: A client connection that the server serves before the
 ///    socket file exists
+///  - `imports`: Store for files that the user drops into a sandbox
+///    terminal, or `None` if file drops are off
 ///
 /// Returns:
 ///   Never, unless the bind fails. The future owns the socket file and all
@@ -124,6 +127,7 @@ pub async fn serve(
     notices: NoticeLog,
     monitor: MonitorFeed,
     first: Option<FirstClient>,
+    imports: Option<Imports>,
 ) {
     let shared = Rc::new(Shared {
         supervisor,
@@ -132,6 +136,7 @@ pub async fn serve(
         tracker,
         notices,
         monitor,
+        imports,
     });
     let mut connections = JoinSet::new();
     // The first client is served before the bind. Thus no client of the
@@ -213,6 +218,7 @@ struct Shared {
     tracker: Rc<ConnectionTracker>,
     notices: NoticeLog,
     monitor: MonitorFeed,
+    imports: Option<Imports>,
 }
 
 /// The `CliService` Cap'n Proto interface for one client connection.
@@ -250,6 +256,8 @@ impl cli_service::Server for CliServiceImpl {
         // Relay: unix-socket Stdin to vsock Stdin.
         let unix_stdin = params.get_stdin()?;
         let vsock_stdin: stdin::Client = capnp_rpc::new_client(StdinBridge { inner: unix_stdin });
+        let vsock_stdin =
+            crate::attachments::wrap(vsock_stdin, self.imports.as_ref(), pty_size.is_some());
 
         let user_cmd = params.get_cmd()?.to_str()?.to_string();
         let user_args: Vec<String> = params

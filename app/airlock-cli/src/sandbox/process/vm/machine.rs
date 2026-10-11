@@ -170,6 +170,7 @@ impl Vm {
                 approvals,
             },
             first,
+            self.instance.imports.clone(),
         );
         self.tasks.spawn_service(server);
         Ok(())

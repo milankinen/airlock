@@ -11,7 +11,9 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, anyhow, bail};
 pub use keys::KeyList;
-use smart_config::{ConfigRepository, ConfigSchema, DescribeConfig, DeserializeConfig, Json};
+use smart_config::{
+    ByteSize, ConfigRepository, ConfigSchema, DescribeConfig, DeserializeConfig, Json,
+};
 
 use crate::config::de::format_error;
 use crate::config::files::{EXTENSIONS, parse_file};
@@ -45,6 +47,9 @@ pub struct Settings {
     /// from the sandbox.
     #[config(nest)]
     pub approvals: ApprovalSettings,
+    /// Sandbox terminal settings, for example file drops.
+    #[config(nest)]
+    pub terminal: TerminalSettings,
     /// Airlock data directory: the database, the sandboxes and the image
     /// cache. `~` expands to the home directory. The default is
     /// `airlock` in the user data directory of the platform.
@@ -194,6 +199,57 @@ impl PackSettings {
                 Ok((VerifiedPath::new_follow(dir, None)?, true))
             })
             .collect()
+    }
+}
+
+/// Settings under the `[terminal]` table.
+#[derive(Clone, Debug, Default, DescribeConfig, DeserializeConfig)]
+pub struct TerminalSettings {
+    /// Files that the user drops or pastes into a sandbox terminal.
+    #[config(nest)]
+    pub file_drop: FileDropSettings,
+}
+
+/// Settings under the `[terminal.file_drop]` table. A file drop copies a
+/// host file into the sandbox and gives the sandbox the path of the copy.
+#[derive(Clone, Debug, DescribeConfig, DeserializeConfig)]
+pub struct FileDropSettings {
+    /// Absolute glob patterns of the host files that a drop can copy, for
+    /// example `~/Downloads/*`. `~` expands to the home directory. The
+    /// default (empty) turns file drops off.
+    #[config(default)]
+    pub allow: Vec<String>,
+    /// Also copy files in hidden paths, for example `~/.config/app.toml`.
+    /// The default (false) refuses a path with a component that starts with
+    /// `.`, because such paths often contain secrets.
+    #[config(default)]
+    pub allow_hidden: bool,
+    /// Largest file that a drop copies.
+    #[config(default_t = FileDropSettings::MAX_FILE_SIZE)]
+    pub max_file_size: ByteSize,
+    /// Total size of the copies in one sandbox run, for all sessions.
+    #[config(default_t = FileDropSettings::MAX_TOTAL_SIZE)]
+    pub max_total_size: ByteSize,
+    /// Number of copies in one sandbox run, for all sessions.
+    #[config(default_t = FileDropSettings::MAX_FILES)]
+    pub max_files: usize,
+}
+
+impl FileDropSettings {
+    const MAX_FILE_SIZE: ByteSize = ByteSize(32 << 20);
+    const MAX_TOTAL_SIZE: ByteSize = ByteSize(256 << 20);
+    const MAX_FILES: usize = 256;
+}
+
+impl Default for FileDropSettings {
+    fn default() -> Self {
+        Self {
+            allow: Vec::new(),
+            allow_hidden: false,
+            max_file_size: Self::MAX_FILE_SIZE,
+            max_total_size: Self::MAX_TOTAL_SIZE,
+            max_files: Self::MAX_FILES,
+        }
     }
 }
 

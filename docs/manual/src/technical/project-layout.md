@@ -87,6 +87,8 @@ holds:
   overlay/
     files/rw/{key}               # hard-linked writable file mounts
     files/ro/{key}               # hard-linked read-only file mounts
+  imports/                       # file drop copies of the current run
+    files/<id>/<n>-<name>        # read-only share at /airlock/imports
   disk.img                       # virtio-blk ext4 volume
   disk.id                        # random identity of disk.img
   run.lock                       # flock: held while the sandbox process lives

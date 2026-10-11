@@ -520,6 +520,7 @@ impl CliSandbox {
                 approvals: approvals.clone(),
             },
             first,
+            None,
         ));
         eventually_async("cli socket", async || {
             sock.symlink_metadata().is_ok().then_some(())

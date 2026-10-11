@@ -16,9 +16,12 @@ The full set of shares present at boot:
 | `dir_0`, `dir_1`… | each `[mounts.*]` directory mount  | configurable |
 | `files/rw`        | `<sandbox>/overlay/files/rw/`      | rw   |
 | `files/ro`        | `<sandbox>/overlay/files/ro/`      | ro   |
+| `imports`         | `<sandbox>/imports/files/`         | ro   |
 
 airlock creates `files/rw` / `files/ro` only when the project has at
-least one file mount of that kind.
+least one file mount of that kind. It creates `imports` only when file
+drops are on (see [File attachments](../usage/file-attachments.md)). The
+guest mounts it at `/airlock/imports`.
 
 ### File owners
 

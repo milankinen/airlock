@@ -42,6 +42,9 @@ pub struct BootOptions {
     pub project_share: bool,
     /// The VM backend that boots the VM.
     pub vmm: &'static dyn VmmBackend,
+    /// Copy files that the user drops into a sandbox terminal, if the user
+    /// settings allow it. Only interactive boots have such a terminal.
+    pub file_drop: bool,
 }
 
 /// All that one boot gives the guest. The caller builds it. [`boot`] only

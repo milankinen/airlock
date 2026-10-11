@@ -2,6 +2,7 @@
 - [Installation and usage](./usage.md)
     - [Starting a sandbox](./usage/starting-sandbox.md)
     - [Running commands](./usage/running-commands.md)
+    - [File attachments](./usage/file-attachments.md)
     - [Managing sandboxes](./usage/managing-sandbox.md)
     - [Monitor dashboard](./usage/monitor.md)
 - [Configuration](./configuration.md)
