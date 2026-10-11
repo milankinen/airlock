@@ -58,6 +58,8 @@ pub const GH_CLIENT_ID: &str = "178c6fc778ccc68e1d6a";
 pub const GH_DEVICE_CODE: &str = "3584d83530557fdd1f46af8289938c8ef79f9dc5";
 /// The device code of a GitHub sign-in that waits for the user.
 pub const GH_PENDING_DEVICE_CODE: &str = "0000d83530557fdd1f46af8289938c8ef79f0000";
+/// The device code of a GitHub poll whose answer has an error and a token.
+pub const GH_MIXED_DEVICE_CODE: &str = "1111d83530557fdd1f46af8289938c8ef79f1111";
 /// The user code of a GitHub sign-in.
 pub const GH_USER_CODE: &str = "ABCD-1234";
 /// The user id of the GitHub account.
@@ -118,6 +120,8 @@ pub struct Options {
     /// expire, and `ghr_` refresh tokens. Else it issues `gho_` access
     /// tokens and no refresh token.
     pub github_app: bool,
+    /// The answer status of the GitHub profile (`GET /user`).
+    pub profile_status: u16,
 }
 
 impl Default for Options {
@@ -130,6 +134,7 @@ impl Default for Options {
             revoke_status: 200,
             exchange_extra: None,
             github_app: false,
+            profile_status: 200,
         }
     }
 }
@@ -384,6 +389,10 @@ impl FakeProvider {
             return (StatusCode::UNAUTHORIZED, "no").into_response();
         }
         match path {
+            "/user" if self.service == ServiceId::Github && self.opts.profile_status != 200 => {
+                let status = StatusCode::from_u16(self.opts.profile_status).unwrap();
+                (status, "down").into_response()
+            }
             "/user" if self.service == ServiceId::Github => {
                 axum::Json(json!({ "id": GH_USER_ID, "login": GH_LOGIN })).into_response()
             }
@@ -483,6 +492,11 @@ impl FakeProvider {
                 match body["device_code"].as_str() {
                     Some(GH_DEVICE_CODE) => self.exchange_answer(),
                     Some(GH_PENDING_DEVICE_CODE) => error("authorization_pending"),
+                    Some(GH_MIXED_DEVICE_CODE) => {
+                        let mut answer = error("authorization_pending");
+                        answer["access_token"] = self.access().into();
+                        answer
+                    }
                     _ => error("incorrect_device_code"),
                 }
             }

@@ -992,13 +992,21 @@ pub fn error_code(body: &[u8]) -> Option<String> {
 fn relay_error(status: StatusCode, bytes: &[u8], formats: &Formats) -> Response<ResponseBody> {
     match serde_json::from_slice::<Value>(bytes) {
         Ok(value) if !carries_token(&value, formats) => {
-            tracing::info!(
+            let code = error_code(bytes);
+            let what = format!(
                 "token endpoint answered {}{}",
                 status.as_u16(),
-                error_code(bytes)
+                code.as_deref()
                     .map(|c| format!(" ({c})"))
                     .unwrap_or_default()
             );
+            // A device sign-in polls every few seconds until the user
+            // approves it. Keep these answers out of the normal log.
+            if matches!(code.as_deref(), Some("authorization_pending" | "slow_down")) {
+                tracing::debug!("{what}");
+            } else {
+                tracing::info!("{what}");
+            }
             json_response(status, &value)
         }
         _ => server_error(format_args!(

@@ -87,7 +87,8 @@ request does not lose rotated tokens.
 
 A revoke with a surrogate removes the sign-in for all sandboxes and
 revokes the real tokens upstream. A new sign-in replaces older sign-ins
-with the same account, client and scopes.
+with the same account, client and scopes. A sign-in with a random
+account (the provider did not name the account) is never replaced.
 
 GitHub specifics:
 
@@ -99,10 +100,12 @@ GitHub specifics:
 - The token answer names no account. The proxy reads `GET /user` on
   `api.github.com` with the real token. The user ID is the account. If
   this read fails, the sign-in gets a random account.
+- Commas separate the GitHub scopes.
 - Other grant types get `unsupported_grant_type`. Thus the web flow does
   not work. Other `/login/oauth` paths get a local 403.
-- GitHub has no revoke that the proxy can call. The sign-in stays in the
-  store until a new sign-in of the same account replaces it.
+- GitHub has no revoke that the proxy can call, and the proxy has no
+  sign-out route for GitHub. The sign-in stays in the store until a new
+  sign-in of the same account, client and scopes replaces it.
 
 ## API hosts
 
@@ -110,12 +113,15 @@ GitHub specifics:
   `x-api-key`, and only if the whole value is a surrogate of the
   service. `github` also accepts `Authorization: token <token>` and
   `Authorization: Basic` with the token as the password. The swap keeps
-  the scheme and the user name. Bodies and other headers do not change. Upstreams reflect
-  headers, so a swap in all headers would show the real token.
+  the scheme and the user name. Bodies and other headers do not change.
+  Upstreams reflect headers, so a swap in all headers would show the
+  real token.
 - Strict credentials: the value must be an access or API-key surrogate
   of the service, or an injected masked secret. Other values get 401
   `airlock_foreign_credential`. Thus a sandbox cannot put its own token
-  into the shared credential file.
+  into the shared credential file. An injected secret works in `Bearer`
+  and `token`, but not in `Basic`: the inject step does not decode
+  base64.
 
 The answer scan reads each API answer while it streams:
 
@@ -133,10 +139,36 @@ The answer scan reads each API answer while it streams:
 The scan does not read WebSocket frames, and it does not find encoded
 tokens (base64, JSON escapes, URL encoding).
 
-On `api.github.com`, `/copilot_internal/v2/token` gets a local 403. Its
-answer has a Copilot token, and the scan does not know that format.
-For GitHub, the scan also finds `ghs_`, `ghp_` and `github_pat_`
-tokens.
+For GitHub, the scan searches by shape only for installation tokens
+(`ghs_`). Example tokens in documents and Copilot answers must not end
+an answer. The real tokens of the store are always found by value.
+
+## GitHub refusals and known limits
+
+These GitHub requests get a local 403:
+
+- `/copilot_internal/v2/token` on `api.github.com` with a surrogate. Its
+  answer has a Copilot token, and the scan does not know that format.
+  With an injected secret (the user's own token), the request goes
+  upstream.
+- A `POST` that makes a credential that the sandbox keeps after a
+  sign-out:
+  - runner tokens and runner configs:
+    `/repos/<owner>/<repo>/actions/runners/registration-token`,
+    `.../remove-token` and `.../generate-jitconfig`, and the same paths
+    under `/orgs/<org>` and `/enterprises/<enterprise>`
+  - new keys: `/user/keys`, `/user/gpg_keys`, `/user/ssh_signing_keys`
+    and `/repos/<owner>/<repo>/keys`
+
+Known limits:
+
+- The sandbox acts as the user with the real token, within the scopes
+  of the sign-in. For example, it can push code and change issues.
+- Git LFS batch answers contain short-lived LFS tokens. The scan does
+  not know them, so they get to the sandbox.
+- airlock has no command that removes a GitHub sign-in. Only a new
+  sign-in of the same account, client and scopes replaces it. To make
+  the real token invalid, revoke the OAuth app in the GitHub settings.
 
 ## Token store
 

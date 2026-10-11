@@ -238,8 +238,7 @@ When a service is on:
 - The sign-in page opens in the browser of the host. If your `[env]` sets
   `BROWSER`, airlock does not change it.
 - The `github` service supports only the device sign-in (`gh auth
-  login`, Copilot CLI `/login` with the device code). A logout in the
-  agent does not remove the sign-in from airlock.
+  login`, Copilot CLI `/login` with the device code).
 - airlock keeps the real tokens on the host and gives the agent
   surrogates. On the API hosts, airlock replaces the surrogate with the
   real token.
@@ -247,8 +246,13 @@ When a service is on:
   [injected](#injecting-masked-secrets) masked secret. airlock answers
   other credentials with HTTP 401.
 - airlock refuses an answer that contains a real token (HTTP 502).
-- All sandboxes share the sign-ins. A logout in one sandbox signs out all
-  sandboxes. `airlock info` lists the sign-ins.
+- All sandboxes share the sign-ins. `airlock info` lists the sign-ins.
+- For `anthropic` and `openai`, a logout in one sandbox signs out all
+  sandboxes.
+- For `github`, a logout (`gh auth logout`) only clears the shared
+  configuration of the tool. airlock keeps the sign-in and revokes
+  nothing at GitHub. A new sign-in of the same account, client and
+  scopes replaces it.
 
 airlock encrypts the tokens with a key from the [secret vault](../secrets.md).
 If the vault is `disabled` or airlock cannot read the key, the service is

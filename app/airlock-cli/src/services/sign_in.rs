@@ -317,9 +317,9 @@ fn check_redirect(raw: &str, page: &SignInPage) -> Result<u16, String> {
 /// The device page of a device-code sign-in: a page where the user types
 /// the code that the agent shows. It has no callback.
 ///
-/// The page opens only at its exact host and path (`https`, default
-/// port). The query can contain only the allowed parameters, each one at
-/// most once.
+/// The page opens only at its exact host and path, with `https`, no
+/// port, no user name and no fragment. The query can contain only the
+/// allowed parameters, each one at most once.
 pub struct DevicePage {
     /// Exact host of the page.
     pub host: &'static str,
@@ -334,11 +334,28 @@ impl BrowserGrant for DevicePage {
         if url.host_str() != Some(self.host) || url.path() != self.path {
             return GrantAnswer::NotMine;
         }
+        let place = format!("{}{}", self.host, self.path);
+        // The browser bridge checks these too. The grant does not depend
+        // on that check.
+        let refusal = if url.scheme() != "https" {
+            Some(crate::messages::rpc::url_only_https(url.scheme()))
+        } else if !url.username().is_empty() || url.password().is_some() {
+            Some(crate::messages::rpc::url_has_user_name(&place))
+        } else if url.port().is_some() {
+            Some(crate::messages::rpc::url_has_port(&place))
+        } else if url.fragment().is_some() {
+            Some(crate::messages::rpc::url_has_fragment(&place))
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            return GrantAnswer::Refuse(refusal);
+        }
         let mut seen = HashSet::new();
         for (k, _) in url.query_pairs() {
             if !self.params.contains(&k.as_ref()) || !seen.insert(k.clone()) {
                 return GrantAnswer::Refuse(crate::messages::services::refused_to_open_page(
-                    format!("{}{}", self.host, self.path),
+                    &place,
                     crate::messages::services::device_page_params(self.params.join(", ")),
                 ));
             }

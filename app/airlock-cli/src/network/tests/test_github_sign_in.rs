@@ -237,7 +237,8 @@ fn web_flow_and_other_oauth_routes_are_refused_locally() {
 /// address, with no parameter other than one `user_code`. The sandbox must
 /// not open other GitHub pages through the bridge.
 ///   1. Check that the page with and without `user_code` opens
-///   2. Check that other parameters or a second `user_code` are refused
+///   2. Check that other parameters, a second `user_code`, another scheme,
+///      a port, a user name or a fragment are refused
 ///   3. Check that other paths and hosts are not the page's
 #[test]
 fn device_page_opens_only_at_exact_address_with_user_code() {
@@ -256,6 +257,10 @@ fn device_page_opens_only_at_exact_address_with_user_code() {
     for url in [
         "https://github.com/login/device?return_to=https://x.example",
         "https://github.com/login/device?user_code=A&user_code=B",
+        "http://github.com/login/device",
+        "https://github.com:8443/login/device",
+        "https://user@github.com/login/device",
+        "https://github.com/login/device#x",
     ] {
         assert!(
             matches!(answer(url), GrantAnswer::Refuse(_)),
@@ -298,5 +303,55 @@ fn refresh_with_unknown_token_gets_bad_refresh_token_locally() {
             assert_eq!(answer["error"], "bad_refresh_token", "{token}");
         }
         assert_eq!(r.upstream_requests(), 0);
+    });
+}
+
+/// Test that a device poll answer with an error and a token is refused. An
+/// error answer goes to the guest, so it must not carry a real token.
+///   1. Poll with a device code whose answer has `error` and `access_token`
+///   2. Check the local 502 with no real token
+///   3. Check that the store has no grant
+#[test]
+fn device_poll_with_error_and_token_is_refused_and_stores_nothing() {
+    Setup::new(ServiceId::Github, Options::default()).run(|r| async move {
+        let resp = r
+            .poll_device(GH_CLIENT_ID, GH_MIXED_DEVICE_CODE, Some("application/json"))
+            .await;
+        assert_eq!(resp.status, 502, "{}", resp.body);
+        assert!(!resp.body.contains("REAL"), "{}", resp.body);
+        assert!(r.grants().await.is_empty());
+    });
+}
+
+/// Test that a sign-in still works when the profile read fails. The grant
+/// then gets a random account, so a later sign-in never replaces it.
+///   1. Make the profile answer `500` and sign in
+///   2. Check that the grant has a random account id and no account name
+///   3. Sign in again and check that both grants stay
+#[test]
+fn failed_profile_read_stores_grant_with_random_account() {
+    let opts = Options {
+        profile_status: 500,
+        ..Options::default()
+    };
+    Setup::new(ServiceId::Github, opts).run(|r| async move {
+        let access = r.github_sign_in().await["access_token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let grant = r
+            .store
+            .grant_of(ServiceId::Github, &access, &[TokenKind::Access])
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            grant.account_id.starts_with("airlock-random-"),
+            "{}",
+            grant.account_id
+        );
+        assert_eq!(r.grants().await[0].account, None);
+        r.github_sign_in().await;
+        assert_eq!(r.grants().await.len(), 2);
     });
 }

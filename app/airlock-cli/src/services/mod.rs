@@ -1,4 +1,4 @@
-//! Network services: sign-ins of AI agents that airlock manages.
+//! Network services: sign-ins of agents and tools that airlock manages.
 //!
 //! A network service (`[network.services] anthropic = true`) controls the
 //! sign-in and API hosts of one provider. The agent signs in inside the

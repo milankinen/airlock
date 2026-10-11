@@ -31,9 +31,19 @@ The sign-in is shared:
 
 - A sign-in in one sandbox applies to all sandboxes with the `copilot`
   pack.
-- A logout in one sandbox signs out all sandboxes. It does not revoke
-  the token at GitHub. To revoke it, remove the authorized application
-  in your [GitHub settings](https://github.com/settings/applications).
+- `/logout` in one sandbox removes the surrogate from the shared config.
+  All sandboxes with the pack are then signed out.
+
+`/logout` does not revoke anything at GitHub. GitHub has no revoke route
+for these clients. airlock keeps the grant on the host until a new sign-in
+of the same GitHub account, client and scopes replaces it. airlock has no
+command to remove the grant. To revoke it, remove the application in your
+[GitHub settings](https://github.com/settings/applications) (Applications,
+Authorized OAuth Apps).
+
+The Copilot CLI asks to store the token in plaintext, because the sandbox
+has no system keychain. Answer yes. The file has only the surrogate, in
+the shared `~/.copilot` directory.
 
 ### GitHub token
 

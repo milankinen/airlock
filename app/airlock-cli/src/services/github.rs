@@ -15,14 +15,16 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::future::LocalBoxFuture;
-use hyper::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderValue};
+use hyper::header::{ACCEPT, ACCEPT_ENCODING, CONTENT_TYPE, HeaderMap, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use serde_json::{Map, Value, json};
 
-use super::ServiceId;
-use super::oauth::{self, Account, AuthScheme, Grants, Provider, TokenRequest, Upstream};
+use super::oauth::{
+    self, Account, AuthScheme, Credential, Grants, Provider, TokenRequest, Upstream,
+};
 use super::store::{Grant, TokenStore};
 use super::tokens::{self, Format, Formats, TokenKind};
+use super::{ServiceId, scan};
 use crate::network::http::ResponseBody;
 use crate::network::interceptor::{Interceptor, Next};
 use crate::network::target::{Endpoint, InjectedSecret, NetworkTarget};
@@ -59,8 +61,8 @@ const GHR_SURROGATE: &str = "ghr_airlock";
 const ACCESS_PREFIX: &str = "airlock-at-";
 const REFRESH_PREFIX: &str = "airlock-rt-";
 
-/// Minimum number of token characters after the prefix of a real token in
-/// the scan of API answers. Real tokens have 36 or more.
+/// Minimum number of token characters after the prefix of an installation
+/// token in the scan of API answers. Real tokens have 36 or more.
 const REAL_SHAPE_MIN: usize = 30;
 
 /// Whether `v` is `prefix` and one or more token characters (base62 and
@@ -85,7 +87,7 @@ fn is_real_shape(run: &str, prefix: &str) -> bool {
 /// A format of GitHub tokens that the proxy only finds: no surrogate.
 /// Such a token in a token answer refuses the answer.
 macro_rules! found_only {
-    ($prefix:literal) => {
+    ($prefix:literal, $shape:expr) => {
         Format {
             kind: TokenKind::ApiKey,
             recognize: |_, v| has_body(v, $prefix),
@@ -96,7 +98,7 @@ macro_rules! found_only {
                 ))
             },
             starts: &[$prefix],
-            shape: |run| is_real_shape(run, $prefix),
+            shape: $shape,
             carries_claims: false,
         }
     };
@@ -110,8 +112,13 @@ macro_rules! found_only {
 /// stays the same for the life of a grant.
 ///
 /// Then the other token kinds of GitHub (`ghs_`, `ghp_`, `github_pat_`).
-/// They are never issued to a sign-in, so they get no surrogate: the scan
-/// ends an answer with one, and a token answer with one is refused.
+/// They are never issued to a sign-in, so they get no surrogate. A token
+/// answer with one is refused.
+///
+/// The scan of API answers finds the real tokens of the store by value.
+/// It searches by shape only for installation tokens (`ghs_`), which a
+/// workflow can print. Other shapes are off, because example tokens in
+/// documents and in Copilot answers must not end an answer.
 ///
 /// Last, by key, any other value of the `access_token` or `refresh_token`
 /// of a token answer. It gets an opaque surrogate.
@@ -122,7 +129,7 @@ pub static FORMATS: Formats = Formats(&[
         is_surrogate: |v| v.starts_with(GHO_SURROGATE),
         mint: |real| tokens::same_length_surrogate(GHO_SURROGATE, real.len()),
         starts: &["gho_"],
-        shape: |run| is_real_shape(run, "gho_"),
+        shape: |_| false,
         carries_claims: false,
     },
     Format {
@@ -131,7 +138,7 @@ pub static FORMATS: Formats = Formats(&[
         is_surrogate: |v| v.starts_with(GHU_SURROGATE),
         mint: |real| tokens::same_length_surrogate(GHU_SURROGATE, real.len()),
         starts: &["ghu_"],
-        shape: |run| is_real_shape(run, "ghu_"),
+        shape: |_| false,
         carries_claims: false,
     },
     Format {
@@ -140,12 +147,12 @@ pub static FORMATS: Formats = Formats(&[
         is_surrogate: |v| v.starts_with(GHR_SURROGATE),
         mint: |real| tokens::same_length_surrogate(GHR_SURROGATE, real.len()),
         starts: &["ghr_"],
-        shape: |run| is_real_shape(run, "ghr_"),
+        shape: |_| false,
         carries_claims: false,
     },
-    found_only!("ghs_"),
-    found_only!("ghp_"),
-    found_only!("github_pat_"),
+    found_only!("ghs_", |run| is_real_shape(run, "ghs_")),
+    found_only!("ghp_", |_| false),
+    found_only!("github_pat_", |_| false),
     // By key: the answer's own token fields, whatever their format.
     Format {
         kind: TokenKind::Access,
@@ -325,9 +332,17 @@ impl Provider for GithubOauth {
 /// On the API host (`api.github.com`) and the Copilot hosts, every path
 /// is served with the credential swap of [`Grants::swap_headers`]
 /// (`Bearer`, `token` and `Basic`). Answers stream through
-/// [`super::scan::scan_answer`]. `/copilot_internal/v2/token` on the API
-/// host gets a local `403`: its answer has a Copilot token, which the scan
-/// does not know.
+/// [`super::scan::scan_answer`]. These requests get a local `403`:
+///  * `/copilot_internal/v2/token` on the API host with a surrogate of a
+///    grant (see [`Self::copilot_token`]).
+///  * A `POST` that makes a credential that the guest keeps (see
+///    [`mints_credential`]).
+///
+/// Known limits:
+///  * The guest acts as the user with the swapped token, within its
+///    scopes.
+///  * Git LFS batch answers contain short-lived LFS tokens. The scan does
+///    not know them, so they get to the guest.
 ///
 /// Any other host passes [`oauth::backstop`].
 pub struct Github {
@@ -390,7 +405,10 @@ impl Github {
             }
         }
         if *to == self.endpoints.api && path == COPILOT_TOKEN_PATH {
-            return Ok(copilot_token_refused());
+            return self.copilot_token(to, req, injected, next).await;
+        }
+        if post && mints_credential(&path) {
+            return Ok(credential_minting_refused(&path));
         }
         if self.endpoints.is_api(to) {
             return self
@@ -399,6 +417,34 @@ impl Github {
                 .await;
         }
         oauth::forward_auth_host(req, next, &FORMATS, &[]).await
+    }
+
+    /// Handle a request of the Copilot token. With a surrogate of a grant,
+    /// refuse it locally (`403`): the answer has a Copilot token, which
+    /// the scan does not know. A request with an injected secret (the
+    /// user's own token) or with no credential goes upstream.
+    async fn copilot_token(
+        &self,
+        to: &Endpoint,
+        mut req: Request<ResponseBody>,
+        injected: &[InjectedSecret],
+        next: Next,
+    ) -> anyhow::Result<Response<ResponseBody>> {
+        let swapped = match self
+            .grants
+            .swap_headers(to, req.headers_mut(), injected, sign_in_again)
+            .await?
+        {
+            Ok(swapped) => swapped,
+            Err(refused) => return Ok(refused),
+        };
+        if matches!(swapped.credential, Credential::Grant(_)) {
+            return Ok(copilot_token_refused());
+        }
+        let known = self.grants.known_reals(&swapped, injected).await?;
+        req.headers_mut()
+            .insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
+        scan::scan_answer(next(req).await?, &FORMATS, known).await
     }
 
     /// Forward the start of a device-code sign-in.
@@ -533,7 +579,45 @@ fn sign_in_again() -> Response<ResponseBody> {
     oauth::json_response(
         StatusCode::UNAUTHORIZED,
         &json!({
-            "message": "airlock: the sign-in has expired; run `gh auth login` again",
+            "message": "airlock: the sign-in has expired; sign in again",
+        }),
+    )
+}
+
+/// Whether a `POST` to the normalized `path` makes a credential that the
+/// guest keeps: a runner registration or removal token, a just-in-time
+/// runner config, or a new SSH or GPG key of the user or a deploy key.
+/// Such a credential stays valid after a sign-out, and the scan does not
+/// know it.
+fn mints_credential(path: &str) -> bool {
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    let runner = |rest: &[&str]| {
+        matches!(
+            rest,
+            [
+                "actions",
+                "runners",
+                "registration-token" | "remove-token" | "generate-jitconfig"
+            ]
+        )
+    };
+    match segments.as_slice() {
+        ["repos", _, _, rest @ ..] => runner(rest) || rest == ["keys"],
+        ["orgs" | "enterprises", _, rest @ ..] => runner(rest),
+        ["user", "keys" | "gpg_keys" | "ssh_signing_keys"] => true,
+        _ => false,
+    }
+}
+
+/// Make the local answer for a request that makes a credential (see
+/// [`mints_credential`]).
+fn credential_minting_refused(path: &str) -> Response<ResponseBody> {
+    tracing::warn!("refused: github: POST {path} makes a credential (answered 403)");
+    oauth::json_response(
+        StatusCode::FORBIDDEN,
+        &json!({
+            "message": "airlock: with [network.services] github enabled, requests that make \
+                        runner tokens or keys are not allowed",
         }),
     )
 }
@@ -590,34 +674,38 @@ mod tests {
     }
 
     /// Test which strings count as real GitHub tokens and which runs the
-    /// answer scan finds. Personal and installation tokens are never issued
-    /// to a sign-in, but the scan must find them.
+    /// answer scan finds by shape. Only installation tokens have a shape,
+    /// so that example tokens in documents do not end an answer.
     ///   1. Check that each GitHub prefix with a body is real
-    ///   2. Check that bare prefixes and other text are not real
-    ///   3. Check that the shape needs a realistic length
+    ///   2. Check that only the `ghs_` shape is found, and only with a
+    ///      realistic length
+    ///   3. Check that bare prefixes and other text are not real
     #[test]
-    fn github_prefixes_are_real_and_shapes_need_realistic_length() {
-        for real in [
-            real("gho_", 36),
-            real("ghu_", 36),
-            real("ghr_", 76),
-            real("ghs_", 36),
-            real("ghp_", 36),
-            format!("github_pat_{}_{}", real("", 22), real("", 59)),
+    fn github_prefixes_are_real_and_only_installation_tokens_have_shape() {
+        let has_shape = |run: &str| {
+            FORMATS
+                .0
+                .iter()
+                .any(|f| f.starts.iter().any(|s| run.starts_with(s)) && (f.shape)(run))
+        };
+        for (real, shaped) in [
+            (real("gho_", 36), false),
+            (real("ghu_", 36), false),
+            (real("ghr_", 76), false),
+            (real("ghs_", 36), true),
+            (real("ghp_", 36), false),
+            (
+                format!("github_pat_{}_{}", real("", 22), real("", 59)),
+                false,
+            ),
         ] {
             assert!(FORMATS.is_real(&real), "{real}");
-            assert!(
-                FORMATS
-                    .0
-                    .iter()
-                    .any(|f| f.starts.iter().any(|s| real.starts_with(s)) && (f.shape)(&real)),
-                "{real}"
-            );
+            assert_eq!(has_shape(&real), shaped, "{real}");
         }
+        assert!(!has_shape(&real("ghs_", 12)));
         for other in ["gho_", "gho-abc", "token", "ghx_abcdef", "gho_a-b"] {
             assert!(!FORMATS.is_real(other), "{other}");
         }
-        assert!(!is_real_shape(&real("gho_", 12), "gho_"));
     }
 
     /// Test that the tokens of a GitHub App token answer get their kinds, and

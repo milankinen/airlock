@@ -6,7 +6,8 @@
 #   with gh_<ver>_linux_<arch>/bin/gh, and gh_<ver>_checksums.txt)
 # - https://cli.github.com/manual/gh_auth_setup-git (`gh auth setup-git`
 #   writes an empty helper to reset the list, then
-#   `!gh auth git-credential`, for github.com)
+#   `!gh auth git-credential`, for github.com. gist.github.com is not
+#   set: the github service does not own that host.)
 # - https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
 #   (the host keys. Only the Ed25519 key is added here. It is the key
 #   that the page lists, and ssh prefers it.)
@@ -17,7 +18,8 @@
 # the release.
 #
 # Args:
-#  - cli: install gh and set it as the git credential helper for github.com
+#  - cli: install git and gh, and set gh as the git credential helper for
+#    github.com
 #  - allow-ssh: install the SSH client and add the GitHub host keys
 
 _gh_bin=/usr/local/bin/gh
@@ -68,7 +70,8 @@ if [ "$_cli" = true ]; then
         x86_64) _gh_arch=amd64 ;;
         aarch64) _gh_arch=arm64 ;;
     esac
-    pkg_install ca-certificates curl
+    # git: the credential helper needs it, and the git pack may not be there.
+    pkg_install ca-certificates curl git
 
     if [ -x "$_gh_bin" ] && "$_gh_bin" --version </dev/null >/dev/null 2>&1 3>&-; then
         log "gh is already installed"
@@ -100,16 +103,10 @@ if [ "$_cli" = true ]; then
     # Same config as `gh auth setup-git`, but system wide. The empty
     # value resets helpers from other config files. Replace the entries,
     # so a repeated run keeps one pair.
-    if command -v git >/dev/null 2>&1; then
-        for _gh_host in github.com gist.github.com; do
-            _gh_cfg="credential.https://$_gh_host.helper"
-            git config --system --unset-all "$_gh_cfg" 3>&- || :
-            git config --system --add "$_gh_cfg" "" 3>&-
-            git config --system --add "$_gh_cfg" "!$_gh_bin auth git-credential" 3>&-
-        done
-    else
-        log "git is not installed: skip the git credential helper"
-    fi
+    _gh_cfg="credential.https://github.com.helper"
+    git config --system --unset-all "$_gh_cfg" 3>&- || :
+    git config --system --add "$_gh_cfg" "" 3>&-
+    git config --system --add "$_gh_cfg" "!$_gh_bin auth git-credential" 3>&-
 fi
 
 if [ "$_ssh" = true ]; then

@@ -1,9 +1,6 @@
 //! GitHub API and git use through the proxy: the credential swap in the
-//! `Bearer`, `token` and `Basic` schemes, the refusals, the answer scan,
-//! and the SSH port of the GitHub host.
-
-use std::rc::Rc;
-use std::sync::Arc;
+//! `Bearer`, `token` and `Basic` schemes, the refusals and the answer
+//! scan.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -11,14 +8,14 @@ use bytes::Bytes;
 use http_body_util::Full;
 use hyper::Request;
 
-use crate::network::interceptor::Interceptor;
-use crate::network::target::{InjectedSecret, NetworkTarget};
+use crate::network::target::InjectedSecret;
 use crate::services::ServiceId;
-use crate::services::github::{Endpoints, Github};
-use crate::test_cfg::network::{TestNetworkConfig, build_network};
+use crate::services::tokens::TokenKind;
+use crate::test_cfg::block_on_local;
 use crate::test_cfg::provider::*;
-use crate::test_cfg::services::{GotLog, answering, masked, production_services, request};
-use crate::test_cfg::{block_on_local, test_store, tls_trusting};
+use crate::test_cfg::services::{
+    GotLog, answering, insert_grant, masked, production_services, request,
+};
 
 /// A GET of `path` with the `Authorization` value `authorization`.
 fn get_with(path: &str, authorization: &str) -> Request<Full<Bytes>> {
@@ -79,8 +76,8 @@ fn surrogate_in_token_bearer_and_basic_schemes_is_swapped_keeping_scheme() {
 /// Test that a credential that is no surrogate and no injected secret is
 /// refused locally in each scheme. The sandbox must not use its own GitHub
 /// tokens through the swap.
-///   1. Send a personal token in `token`, `Bearer` and `Basic`, and a
-///      `Basic` value with no password
+///   1. Send a personal token in `token`, `Bearer` and `Basic`, and
+///      `Basic` values with no colon or with no UTF-8 text
 ///   2. Check the local 401 `airlock_foreign_credential`
 ///   3. Check that nothing went upstream
 #[test]
@@ -94,6 +91,10 @@ fn foreign_credential_in_any_scheme_is_refused_locally() {
             (
                 r.token_port,
                 format!("Basic {}", STANDARD.encode("no-colon")),
+            ),
+            (
+                r.token_port,
+                format!("Basic {}", STANDARD.encode(b"\xff\xfe:\xff")),
             ),
         ] {
             let resp = r.request(port, false, get_with("/user", &value)).await;
@@ -109,19 +110,19 @@ fn foreign_credential_in_any_scheme_is_refused_locally() {
 }
 
 /// Test that an injected masked secret passes unchanged as the token of the
-/// `token` and `Basic` schemes. A user can inject a token of their own
+/// `token` and `Bearer` schemes. A user can inject a token of their own
 /// with an inject rule.
-///   1. Send the real value of an injected secret in `token` and `Basic`
+///   1. Send the real value of an injected secret in `token` and `Bearer`
 ///   2. Check that each request goes upstream with its header unchanged
 #[test]
-fn injected_secret_in_token_and_basic_schemes_goes_upstream_unchanged() {
+fn injected_secret_in_token_and_bearer_schemes_goes_upstream_unchanged() {
     block_on_local(async {
         let services = production_services();
         let real = "ghp_injectedusertoken0123456789abcdef";
         let injected = [InjectedSecret::new(masked("GH_TOKEN", real, "masked"))];
         for (host, value) in [
             ("api.github.com", format!("token {real}")),
-            ("github.com", basic("x-access-token", real)),
+            ("api.githubcopilot.com", format!("Bearer {real}")),
         ] {
             let log = GotLog::default();
             let req = request("GET", "/user", &[("authorization", &value)], "");
@@ -155,13 +156,18 @@ fn answer_with_real_token_is_refused() {
     });
 }
 
-/// Test that the Copilot token is refused locally. Its answer has a
-/// credential that the answer scan does not know.
-///   1. Sign in and ask for the Copilot token with the surrogate
+/// Test that the Copilot token is refused locally for a grant, but goes
+/// upstream for an injected secret. Its answer has a credential that the
+/// scan does not know, but the user's own token is not a secret of
+/// airlock.
+///   1. Sign in and ask for the Copilot token with the surrogate, in two
+///      spellings of the path
 ///   2. Check the local 403 and that nothing went upstream after the
 ///      sign-in
+///   3. Ask with an injected secret and check that the request goes
+///      upstream
 #[test]
-fn copilot_token_request_is_refused_locally() {
+fn copilot_token_is_refused_for_grant_and_passes_for_injected_secret() {
     Setup::new(ServiceId::Github, Options::default()).run(|r| async move {
         let surrogate = r.github_sign_in().await["access_token"]
             .as_str()
@@ -176,57 +182,119 @@ fn copilot_token_request_is_refused_locally() {
         }
         assert_eq!(r.upstream_requests(), before);
     });
+    block_on_local(async {
+        let services = production_services();
+        let real = "ghu_userowncopilottoken0123456789abcd";
+        let injected = [InjectedSecret::new(masked(
+            "COPILOT_GITHUB_TOKEN",
+            real,
+            "m",
+        ))];
+        let log = GotLog::default();
+        let value = format!("Bearer {real}");
+        let req = request(
+            "GET",
+            "/copilot_internal/v2/token",
+            &[("authorization", &value)],
+            "",
+        );
+        let next = answering(&log, "application/json", r#"{"token":"tid=1;exp=2"}"#);
+        let answer = services
+            .send(ServiceId::Github, "api.github.com", req, &injected, next)
+            .await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        assert_eq!(log.len(), 1);
+    });
 }
 
-/// Test that the SSH port of the GitHub host goes to the normal rules, but
-/// that the service still denies the other ports of its hosts. Git over SSH
-/// needs a passthrough rule, and another port must not reach the real
-/// service around the swap.
-///   1. Allow all hosts and check that github.com:22 is allowed, but
-///      github.com:80 and api.github.com:22 are denied
-///   2. With no allow rule, check that github.com:22 is denied
-///   3. Add a passthrough rule for github.com:22 and check the passthrough
-///   4. Check that the config check accepts this rule with the service on
+/// Test that a surrogate is swapped on a Copilot API host. The Copilot CLI
+/// sends its GitHub token there as `Bearer`.
+///   1. Store a grant
+///   2. Send its surrogate to api.githubcopilot.com
+///   3. Check that the upstream got the real token
 #[test]
-fn github_ssh_port_goes_to_rules_and_other_ports_stay_denied() {
-    let (_home, store) = test_store();
-    let service: Rc<dyn Interceptor> = Rc::new(Github::new(
-        Endpoints::production(),
-        store,
-        Arc::new(tls_trusting("")),
-    ));
-    let cfg = |allowed: &[&str]| TestNetworkConfig {
-        allowed_hosts: allowed.iter().map(ToString::to_string).collect(),
-        interceptors: vec![service.clone()],
-        ..Default::default()
-    };
-    let (_log, _ca, network) = build_network(cfg(&["*"]));
-    let t = network.resolve_target("github.com", 22);
-    assert!(t.allowed && t.interceptor.is_none());
-    assert!(!network.resolve_target("github.com", 80).allowed);
-    assert!(!network.resolve_target("api.github.com", 22).allowed);
-    assert!(
-        network
-            .resolve_target("github.com", 443)
-            .interceptor
-            .is_some()
-    );
+fn surrogate_is_swapped_on_copilot_host() {
+    block_on_local(async {
+        let services = production_services();
+        let real = "gho_REALcopilot00000000000000000000000000";
+        let surrogate = "gho_airlockcopilot000000000000000000000";
+        insert_grant(
+            &services.store,
+            ServiceId::Github,
+            &[(TokenKind::Access, real, surrogate)],
+        )
+        .await;
+        let log = GotLog::default();
+        let value = format!("Bearer {surrogate}");
+        let req = request(
+            "POST",
+            "/chat/completions",
+            &[("authorization", &value)],
+            "{}",
+        );
+        let next = answering(&log, "text/plain", "ok");
+        let answer = services
+            .send(ServiceId::Github, "api.githubcopilot.com", req, &[], next)
+            .await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        assert_eq!(
+            log.all()[0].header("authorization"),
+            Some(format!("Bearer {real}").as_str())
+        );
+    });
+}
 
-    let (_log, _ca, mut network) = build_network(cfg(&[]));
-    assert!(!network.resolve_target("github.com", 22).allowed);
-    let ssh = NetworkTarget {
-        host: "github.com".into(),
-        port: Some(22),
-    };
-    network.allow_targets = vec![ssh.clone()];
-    network.passthrough_targets = vec![ssh];
-    let t = network.resolve_target("GitHub.com.", 22);
-    assert!(t.allowed && t.is_passthrough());
-
-    let config = crate::test_cfg::resolve_project_toml(
-        "[network.services]\ngithub = true\n\
-         [network.rules.ssh]\nallow = [\"github.com:22\"]\npassthrough = true\n",
-    )
-    .unwrap();
-    crate::network::check_passthrough(&config.values.network).unwrap();
+/// Test that requests that make a credential the guest keeps are refused
+/// locally, but that similar requests go upstream. Runner tokens and new
+/// keys stay valid after a sign-out, and the scan does not know them.
+///   1. POST to the runner token, runner config and key paths with the
+///      surrogate
+///   2. Check the local 403 and that nothing went upstream
+///   3. Send a GET of the keys, another POST and a git LFS batch request,
+///      and check that they go upstream
+#[test]
+fn credential_minting_requests_are_refused_locally() {
+    block_on_local(async {
+        let services = production_services();
+        let real = "gho_REALminting00000000000000000000000000";
+        let surrogate = "gho_airlockminting000000000000000000000";
+        insert_grant(
+            &services.store,
+            ServiceId::Github,
+            &[(TokenKind::Access, real, surrogate)],
+        )
+        .await;
+        let value = format!("token {surrogate}");
+        let send = async |host: &str, method: &str, path: &str| {
+            let log = GotLog::default();
+            let req = request(method, path, &[("authorization", &value)], "{}");
+            let next = answering(&log, "text/plain", "ok");
+            let answer = services.send(ServiceId::Github, host, req, &[], next).await;
+            (answer.status.as_u16(), log.len())
+        };
+        for path in [
+            "/repos/o/r/actions/runners/registration-token",
+            "/repos/o/r/actions/runners/remove-token",
+            "/repos/o/r/actions/runners/generate-jitconfig",
+            "/orgs/o/actions/runners/registration-token",
+            "/orgs/o/actions/runners/generate-jitconfig",
+            "/user/keys",
+            "/user/gpg_keys",
+            "/User/SSH_Signing_Keys/",
+            "/repos/o/r/keys",
+        ] {
+            assert_eq!(
+                send("api.github.com", "POST", path).await,
+                (403, 0),
+                "{path}"
+            );
+        }
+        for (host, method, path) in [
+            ("api.github.com", "GET", "/user/keys"),
+            ("api.github.com", "POST", "/repos/o/r/issues"),
+            ("github.com", "POST", "/o/r.git/info/lfs/objects/batch"),
+        ] {
+            assert_eq!(send(host, method, path).await, (200, 1), "{method} {path}");
+        }
+    });
 }
