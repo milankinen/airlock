@@ -78,11 +78,17 @@ fn surrogate_in_token_bearer_and_basic_schemes_is_swapped_keeping_scheme() {
 /// tokens through the swap.
 ///   1. Send a personal token in `token`, `Bearer` and `Basic`, and
 ///      `Basic` values with no colon or with no UTF-8 text
-///   2. Check the local 401 `airlock_foreign_credential`
-///   3. Check that nothing went upstream
+///   2. Send two `Authorization` values: a surrogate and a personal token
+///   3. Check the local 401 `airlock_foreign_credential` for each request
+///   4. Check that nothing went upstream after the sign-in
 #[test]
 fn foreign_credential_in_any_scheme_is_refused_locally() {
     Setup::new(ServiceId::Github, Options::default()).run(|r| async move {
+        let surrogate = r.github_sign_in().await["access_token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let before = r.upstream_requests();
         let pat = format!("ghp_{}", "x".repeat(36));
         for (port, value) in [
             (r.api_port, format!("token {pat}")),
@@ -105,7 +111,19 @@ fn foreign_credential_in_any_scheme_is_refused_locally() {
                 "{value}"
             );
         }
-        assert_eq!(r.upstream_requests(), 0);
+        let ours = format!("token {surrogate}");
+        let foreign = format!("token {pat}");
+        for (first, second) in [(&ours, &foreign), (&foreign, &ours)] {
+            let req = Request::get("/user")
+                .header("authorization", first)
+                .header("authorization", second)
+                .body(Full::new(Bytes::new()))
+                .unwrap();
+            let resp = r.on_api(req).await;
+            assert_eq!(resp.status, 401, "{first}, {second}: {}", resp.body);
+            assert_eq!(resp.json()["error"]["code"], "airlock_foreign_credential");
+        }
+        assert_eq!(r.upstream_requests(), before);
     });
 }
 
@@ -282,6 +300,10 @@ fn credential_minting_requests_are_refused_locally() {
             "/user/gpg_keys",
             "/User/SSH_Signing_Keys/",
             "/repos/o/r/keys",
+            "/repositories/42/actions/runners/registration-token",
+            "/repositories/42/actions/runners/generate-jitconfig",
+            "/repositories/42/keys",
+            "/organizations/7/actions/runners/remove-token",
         ] {
             assert_eq!(
                 send("api.github.com", "POST", path).await,

@@ -602,8 +602,10 @@ fn mints_credential(path: &str) -> bool {
         )
     };
     match segments.as_slice() {
-        ["repos", _, _, rest @ ..] => runner(rest) || rest == ["keys"],
-        ["orgs" | "enterprises", _, rest @ ..] => runner(rest),
+        ["repos", _, _, rest @ ..] | ["repositories", _, rest @ ..] => {
+            runner(rest) || rest == ["keys"]
+        }
+        ["orgs" | "organizations" | "enterprises", _, rest @ ..] => runner(rest),
         ["user", "keys" | "gpg_keys" | "ssh_signing_keys"] => true,
         _ => false,
     }
