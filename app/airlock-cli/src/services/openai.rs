@@ -178,8 +178,8 @@ impl Provider for OpenaiOauth {
         TOKEN_PATH
     }
 
-    fn revoke_path(&self) -> &'static str {
-        REVOKE_PATH
+    fn revoke_path(&self) -> Option<&'static str> {
+        Some(REVOKE_PATH)
     }
 
     /// All three tokens, because Codex needs them.

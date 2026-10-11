@@ -39,9 +39,12 @@ fn vault(storage: impl Storage) -> Vault {
     Vault::new_with(Box::new(storage), HashMap::new(), VaultStorageType::File)
 }
 
-/// Service settings that enable Anthropic and OpenAI.
-fn both() -> BTreeMap<String, bool> {
-    BTreeMap::from([("anthropic".into(), true), ("openai".into(), true)])
+/// Service settings that enable all services.
+fn all() -> BTreeMap<String, bool> {
+    ServiceId::ALL
+        .iter()
+        .map(|id| (id.name().to_string(), true))
+        .collect()
 }
 
 /// A TLS client configuration with no trusted roots. The tests make no
@@ -56,16 +59,16 @@ fn tls() -> Arc<rustls::ClientConfig> {
 
 /// Test that enabled services run with their sign-in forwards when the
 /// vault works.
-///   1. Build both services with a working vault
+///   1. Build all services with a working vault
 ///   2. Check that each service has an interceptor and a browser grant
 ///      and that no host is denied
 #[test]
 fn enabled_services_with_working_vault_run_with_their_sign_ins() {
     let home = temp_dir();
     let context = test_context(home.path(), vault(MemoryStorage::default()));
-    let services = build_enabled(&both(), &context, &tls());
-    assert_eq!(services.interceptors().len(), 2);
-    assert_eq!(services.browser_grants().len(), 2);
+    let services = build_enabled(&all(), &context, &tls());
+    assert_eq!(services.interceptors().len(), ServiceId::ALL.len());
+    assert_eq!(services.browser_grants().len(), ServiceId::ALL.len());
     assert!(services.denied_targets().is_empty());
 }
 
@@ -87,10 +90,10 @@ fn no_enabled_service_never_opens_vault() {
 /// Test that enabled services become unavailable when the vault is
 /// disabled or broken, and that their hosts are denied. Without this, the
 /// agent could sign in directly and expose real tokens to the sandbox.
-///   1. Build both services with a disabled vault and with a broken vault
+///   1. Build all services with a disabled vault and with a broken vault
 ///   2. Check that no interceptor or browser grant runs
 ///   3. Check that each service is unavailable with the vault error
-///   4. Check that the hosts of both services are denied
+///   4. Check that the hosts of all services are denied
 #[test]
 fn enabled_services_without_vault_are_unavailable_and_their_hosts_denied() {
     for (vault, reason) in [
@@ -102,7 +105,7 @@ fn enabled_services_without_vault_are_unavailable_and_their_hosts_denied() {
     ] {
         let home = temp_dir();
         let context = test_context(home.path(), vault);
-        let services = build_enabled(&both(), &context, &tls());
+        let services = build_enabled(&all(), &context, &tls());
         assert!(services.interceptors().is_empty());
         assert!(services.browser_grants().is_empty());
         let ids: Vec<ServiceId> = services.unavailable.iter().map(|(id, _)| *id).collect();
@@ -118,23 +121,23 @@ fn enabled_services_without_vault_are_unavailable_and_their_hosts_denied() {
                 .map(|t| (t.host, t.port))
                 .collect::<Vec<_>>()
         };
-        let mut want = ServiceId::Anthropic.targets();
-        want.extend(ServiceId::Openai.targets());
+        let want: Vec<_> = ServiceId::ALL.iter().flat_map(|id| id.targets()).collect();
         assert_eq!(hosts(services.denied_targets()), hosts(want));
     }
 }
 
 /// Test that the warning for unavailable services names the services, the
 /// reason and the setting that turns them off, in plural and singular.
-///   1. Make the warning for both services and check the text
+///   1. Make the warning for all services and check the text
 ///   2. Make the warning for one service and check the text
 #[test]
 fn unavailable_warning_names_services_reason_and_opt_out() {
     assert_eq!(
         unavailable_warning(&ServiceId::ALL, "the vault is disabled"),
-        "the network services anthropic, openai are unavailable (the vault is disabled), \
-         so airlock denies their hosts; to let the agents sign in without airlock, set \
-         `[network.services] anthropic = false` and `[network.services] openai = false`"
+        "the network services anthropic, openai, github are unavailable (the vault is \
+         disabled), so airlock denies their hosts; to let the agents sign in without airlock, \
+         set `[network.services] anthropic = false` and `[network.services] openai = false` \
+         and `[network.services] github = false`"
     );
     assert_eq!(
         unavailable_warning(&[ServiceId::Anthropic], "the vault is disabled"),

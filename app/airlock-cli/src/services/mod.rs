@@ -14,6 +14,7 @@
 pub mod anthropic;
 pub mod auth_codes;
 pub mod callback;
+pub mod github;
 pub mod oauth;
 pub mod openai;
 pub mod scan;
@@ -35,7 +36,7 @@ use crate::network::target::NetworkTarget;
 use crate::rpc::browser::BrowserGrant;
 use crate::rpc::guest_network::GuestNetwork;
 use crate::services::auth_codes::PendingCodes;
-use crate::services::sign_in::LoopbackSignIn;
+use crate::services::sign_in::{DevicePage, LoopbackSignIn};
 use crate::vault::VaultStorageType;
 
 /// A network service that airlock knows.
@@ -45,17 +46,21 @@ pub enum ServiceId {
     Anthropic,
     /// Codex sign-ins and the ChatGPT backend.
     Openai,
+    /// GitHub CLI and Copilot CLI sign-ins, the GitHub API and git over
+    /// HTTPS.
+    Github,
 }
 
 impl ServiceId {
     /// All known services, in a fixed order.
-    pub const ALL: [ServiceId; 2] = [ServiceId::Anthropic, ServiceId::Openai];
+    pub const ALL: [ServiceId; 3] = [ServiceId::Anthropic, ServiceId::Openai, ServiceId::Github];
 
     /// Name of the service in `[network.services]` and in the token store.
     pub fn name(self) -> &'static str {
         match self {
             ServiceId::Anthropic => "anthropic",
             ServiceId::Openai => "openai",
+            ServiceId::Github => "github",
         }
     }
 
@@ -69,6 +74,7 @@ impl ServiceId {
         match self {
             ServiceId::Anthropic => anthropic::Endpoints::production().targets(),
             ServiceId::Openai => openai::Endpoints::production().targets(),
+            ServiceId::Github => github::Endpoints::production().targets(),
         }
     }
 }
@@ -126,7 +132,24 @@ pub trait Service {
 struct ServiceAdapter<T> {
     id: ServiceId,
     interceptor: Rc<T>,
-    sign_in: Rc<LoopbackSignIn>,
+    /// The loopback sign-in, if the service has one. It needs the VM.
+    loopback: Option<Rc<LoopbackSignIn>>,
+    /// All browser grants of the service, also the loopback sign-in.
+    grants: Vec<Rc<dyn BrowserGrant>>,
+}
+
+impl<T> ServiceAdapter<T> {
+    /// Make the adapter of a service with the loopback sign-in `sign_in`
+    /// as its only browser grant.
+    fn with_loopback(id: ServiceId, interceptor: T, sign_in: LoopbackSignIn) -> Self {
+        let sign_in = Rc::new(sign_in);
+        Self {
+            id,
+            interceptor: Rc::new(interceptor),
+            grants: vec![sign_in.clone()],
+            loopback: Some(sign_in),
+        }
+    }
 }
 
 impl<T: Interceptor + 'static> Service for ServiceAdapter<T> {
@@ -139,15 +162,21 @@ impl<T: Interceptor + 'static> Service for ServiceAdapter<T> {
     }
 
     fn browser_grants(&self) -> Vec<Rc<dyn BrowserGrant>> {
-        vec![self.sign_in.clone()]
+        self.grants.clone()
     }
 
     fn attach(&self, guest: &GuestNetwork) {
-        self.sign_in.attach(guest);
+        if let Some(sign_in) = &self.loopback {
+            sign_in.attach(guest);
+        }
     }
 
     fn detach(&self) -> LocalBoxFuture<'_, ()> {
-        Box::pin(self.sign_in.detach())
+        Box::pin(async {
+            if let Some(sign_in) = &self.loopback {
+                sign_in.detach().await;
+            }
+        })
     }
 }
 
@@ -256,25 +285,40 @@ pub fn build_enabled(
             // pages). Its token exchange and its sign-ins share them.
             let codes = PendingCodes::default();
             match id {
-                ServiceId::Anthropic => Rc::new(ServiceAdapter {
+                ServiceId::Anthropic => Rc::new(ServiceAdapter::with_loopback(
                     id,
-                    interceptor: Rc::new(anthropic::Anthropic::new(
+                    anthropic::Anthropic::new(
                         anthropic::Endpoints::production(),
                         store.clone(),
                         tls_client.clone(),
                         codes.clone(),
-                    )),
-                    sign_in: Rc::new(LoopbackSignIn::new(id, anthropic::sign_in_pages(), codes)),
-                }),
-                ServiceId::Openai => Rc::new(ServiceAdapter {
+                    ),
+                    LoopbackSignIn::new(id, anthropic::sign_in_pages(), codes),
+                )),
+                ServiceId::Openai => Rc::new(ServiceAdapter::with_loopback(
                     id,
-                    interceptor: Rc::new(openai::Openai::new(
+                    openai::Openai::new(
                         openai::Endpoints::production(),
                         store.clone(),
                         tls_client.clone(),
                         codes.clone(),
+                    ),
+                    LoopbackSignIn::new(id, openai::sign_in_pages(), codes),
+                )),
+                // The device-code sign-in needs no callback forward.
+                ServiceId::Github => Rc::new(ServiceAdapter {
+                    id,
+                    interceptor: Rc::new(github::Github::new(
+                        github::Endpoints::production(),
+                        store.clone(),
+                        tls_client.clone(),
                     )),
-                    sign_in: Rc::new(LoopbackSignIn::new(id, openai::sign_in_pages(), codes)),
+                    loopback: None,
+                    grants: vec![Rc::new(DevicePage {
+                        host: github::DEVICE_PAGE_HOST,
+                        path: github::DEVICE_PAGE_PATH,
+                        params: github::DEVICE_PAGE_PARAMS,
+                    })],
                 }),
             }
         })

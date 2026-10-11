@@ -1,0 +1,15 @@
+label = "github"
+description = "GitHub CLI and git over SSH"
+kind = "tool"
+
+[[args]]
+key = "cli"
+type = "bool"
+description = "github cli"
+default = true
+
+[[args]]
+key = "allow-ssh"
+type = "bool"
+description = "allow ssh"
+default = true

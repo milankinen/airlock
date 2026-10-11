@@ -445,7 +445,8 @@ impl Network {
     /// 1. Localhost port forward: change the port, and allow with
     ///    passthrough.
     /// 2. Host of an enabled service that cannot run: deny under every
-    ///    policy.
+    ///    policy. Other port of a service host: deny, unless the service
+    ///    names the port as open.
     /// 3. `allow-always`: allow with middleware.
     /// 4. Deny rules (with the deny patterns of the grant rule): deny.
     /// 5. Host that a network service owns: allow and intercept.
@@ -494,9 +495,14 @@ impl Network {
         };
         // A service owns its hosts on all ports. Deny the ports that no
         // interceptor handles, so that a guest cannot reach the real
-        // service on another port and get real tokens.
+        // service on another port and get real tokens. A port that the
+        // service names as open (for example SSH) goes to the rules.
         let service_hosts = self.service_hosts();
-        if !port_forwarded && interceptor.is_none() && is_service_host(&service_hosts, host) {
+        if !port_forwarded
+            && interceptor.is_none()
+            && is_service_host(&service_hosts, host)
+            && !self.is_open_service_port(host, port)
+        {
             return denied(host, port);
         }
         let allowed_without_grant = self.is_allowed(host, port, policy)
@@ -590,6 +596,14 @@ impl Network {
             .iter()
             .find(|s| s.targets().iter().any(|t| t.matches(host, port)))
             .cloned()
+    }
+
+    /// Whether a running service names `host:port` as an open port of its
+    /// hosts (see [`Interceptor::open_ports`]).
+    fn is_open_service_port(&self, host: &str, port: u16) -> bool {
+        self.interceptors
+            .iter()
+            .any(|i| i.open_ports().iter().any(|t| t.matches(host, port)))
     }
 
     fn is_denied_by_rule(&self, host: &str, port: u16) -> bool {

@@ -222,19 +222,24 @@ turn on their service. You can also set it yourself:
 anthropic = true
 ```
 
-| Service     | Agent       | Hosts                                       |
-|-------------|-------------|---------------------------------------------|
-| `anthropic` | Claude Code | `platform.claude.com`, `api.anthropic.com`  |
-| `openai`    | Codex       | `auth.openai.com`, `chatgpt.com`            |
+| Service     | Agent                   | Hosts                                             |
+|-------------|-------------------------|---------------------------------------------------|
+| `anthropic` | Claude Code             | `platform.claude.com`, `api.anthropic.com`        |
+| `openai`    | Codex                   | `auth.openai.com`, `chatgpt.com`                  |
+| `github`    | GitHub CLI, Copilot CLI | `github.com`, `api.github.com`, Copilot API hosts |
 
 When a service is on:
 
 - airlock allows the hosts of the service, also with `deny-by-default`.
   `deny-always` and `deny` patterns still block them.
 - airlock allows these hosts only on port 443. It denies the other ports
-  of these hosts with all policies.
+  of these hosts with all policies. Exception: your rules decide about
+  `github.com:22`. To use git over SSH, allow it with a passthrough rule.
 - The sign-in page opens in the browser of the host. If your `[env]` sets
   `BROWSER`, airlock does not change it.
+- The `github` service supports only the device sign-in (`gh auth
+  login`, Copilot CLI `/login` with the device code). A logout in the
+  agent does not remove the sign-in from airlock.
 - airlock keeps the real tokens on the host and gives the agent
   surrogates. On the API hosts, airlock replaces the surrogate with the
   real token.

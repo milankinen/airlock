@@ -5,16 +5,23 @@ real tokens stay on the host. The sandbox gets only surrogates. The
 network layer knows no OAuth. It gives the traffic of the owned hosts
 to the service through an interceptor.
 
-| Service     | Token hosts           | API hosts           |
-|-------------|-----------------------|---------------------|
-| `anthropic` | `platform.claude.com` | `api.anthropic.com` |
-| `openai`    | `auth.openai.com`     | `chatgpt.com`       |
+| Service     | Token hosts           | API hosts                                         |
+|-------------|-----------------------|---------------------------------------------------|
+| `anthropic` | `platform.claude.com` | `api.anthropic.com`                               |
+| `openai`    | `auth.openai.com`     | `chatgpt.com`                                     |
+| `github`    | `github.com`          | `github.com`, `api.github.com`, Copilot API hosts |
+
+The Copilot API hosts are `api.githubcopilot.com` and
+`api.individual.githubcopilot.com`, `api.business.githubcopilot.com` and
+`api.enterprise.githubcopilot.com`.
 
 ## Owned hosts
 
 - airlock always intercepts an owned host. It is never passthrough.
 - A service owns its hosts on port 443. airlock denies the other ports
-  of these hosts under all policies.
+  of these hosts under all policies. A service can name a port that it
+  does not own. The normal rules decide about that port. `github` names
+  `github.com:22` (SSH), so a passthrough rule can allow git over SSH.
 - A TLS stream to an owned host that is not HTTP is closed before the
   upstream connect. There is no raw relay. Plain HTTP to an owned host
   gets HTTP 421.
@@ -43,6 +50,10 @@ OpenAI. The callback forward accepts only `GET`. It removes cookies and
 `Authorization`. It sends only some answer headers to the browser. It closes
 60 seconds after the code, or after 10 minutes without a code.
 
+GitHub uses the device flow. It has no callback. The host opens only
+`https://github.com/login/device`, with no query parameter other than
+one `user_code`.
+
 The callback forward and the Codex device poll change the real
 authorization code to a surrogate code `airlock-code-...`. A surrogate
 code works once, for 10 minutes, and only for its service and channel.
@@ -65,7 +76,9 @@ The token engine reads each token answer:
   and similar) with no known format refuses the answer (local 502).
 - Surrogates have the format of the provider: `sk-ant-oat01-airlock-...`
   for Anthropic, unsigned JWTs with the real claims for OpenAI. Each has
-  48 random bytes.
+  48 random bytes. GitHub surrogates keep the prefix (`gho_`, `ghu_`,
+  `ghr_`) and the length of the real token. After the prefix, they have
+  the marker `airlock` and random base62 characters (at least 128 bits).
 
 The refresh relay builds the upstream body itself, with the stored
 client ID and the real refresh token. Nothing from the guest body goes
@@ -76,11 +89,28 @@ A revoke with a surrogate removes the sign-in for all sandboxes and
 revokes the real tokens upstream. A new sign-in replaces older sign-ins
 with the same account, client and scopes.
 
+GitHub specifics:
+
+- The device poll answers HTTP 200 also for errors, for example
+  `authorization_pending`. The proxy sends such an answer to the agent
+  and stores nothing.
+- The proxy asks GitHub for JSON. The agent gets JSON if its `Accept`
+  names JSON, else a form (`gh` sends no `Accept`).
+- The token answer names no account. The proxy reads `GET /user` on
+  `api.github.com` with the real token. The user ID is the account. If
+  this read fails, the sign-in gets a random account.
+- Other grant types get `unsupported_grant_type`. Thus the web flow does
+  not work. Other `/login/oauth` paths get a local 403.
+- GitHub has no revoke that the proxy can call. The sign-in stays in the
+  store until a new sign-in of the same account replaces it.
+
 ## API hosts
 
 - The proxy changes only `Authorization: Bearer <token>` and
   `x-api-key`, and only if the whole value is a surrogate of the
-  service. Bodies and other headers do not change. Upstreams reflect
+  service. `github` also accepts `Authorization: token <token>` and
+  `Authorization: Basic` with the token as the password. The swap keeps
+  the scheme and the user name. Bodies and other headers do not change. Upstreams reflect
   headers, so a swap in all headers would show the real token.
 - Strict credentials: the value must be an access or API-key surrogate
   of the service, or an injected masked secret. Other values get 401
@@ -102,6 +132,11 @@ The answer scan reads each API answer while it streams:
 
 The scan does not read WebSocket frames, and it does not find encoded
 tokens (base64, JSON escapes, URL encoding).
+
+On `api.github.com`, `/copilot_internal/v2/token` gets a local 403. Its
+answer has a Copilot token, and the scan does not know that format.
+For GitHub, the scan also finds `ghs_`, `ghp_` and `github_pat_`
+tokens.
 
 ## Token store
 

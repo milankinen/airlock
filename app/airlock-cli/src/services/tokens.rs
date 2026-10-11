@@ -474,6 +474,42 @@ pub fn surrogate(prefix: &str) -> anyhow::Result<String> {
     ))
 }
 
+/// Minimum number of random base62 characters in a surrogate of
+/// [`same_length_surrogate`]. 22 characters give more than 128 bits.
+pub const MIN_BASE62_RANDOM: usize = 22;
+
+/// The base62 alphabet.
+const BASE62: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+/// Make a random surrogate with the length of its real token: `start` and
+/// random base62 characters from the CSPRNG.
+///
+/// Use it for formats whose clients check the length or the alphabet of a
+/// token.
+/// Args:
+///  - `start`: The fixed start of the surrogate (the prefix of the format
+///    and a marker that identifies a surrogate)
+///  - `len`: Length of the real token.
+///
+/// Returns:
+///   A surrogate of `len` characters, or longer if `len` leaves fewer than
+///   [`MIN_BASE62_RANDOM`] random characters.
+pub fn same_length_surrogate(start: &str, len: usize) -> anyhow::Result<String> {
+    let n = len.saturating_sub(start.len()).max(MIN_BASE62_RANDOM);
+    let mut out = String::with_capacity(start.len() + n);
+    out.push_str(start);
+    while out.len() < start.len() + n {
+        for b in random_bytes::<32>()? {
+            // Use only bytes below 4 * 62, so that each character has the
+            // same chance.
+            if b < 248 && out.len() < start.len() + n {
+                out.push(BASE62[usize::from(b % 62)] as char);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Make a fake unpadded JWT from the JWT `real`.
 ///
 /// The fake JWT has the claims of `real` (also its `exp`), a random nonce

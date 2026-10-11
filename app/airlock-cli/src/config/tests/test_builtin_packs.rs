@@ -246,11 +246,12 @@ fn acp_arg_points_adapter_at_agent_binary() {
     assert!(!env("codex", false).contains_key("CODEX_PATH"));
 }
 
-/// Test that the claude and codex packs enable their sign-in service and
-/// allow their hosts, and that the project can disable the service.
+/// Test that the claude, codex and copilot packs enable their sign-in
+/// service and allow their hosts, and that the project can disable the
+/// service.
 ///   1. Resolve the claude pack and check the service, the rule and the
 ///      passthrough check
-///   2. Resolve the codex pack and check the same
+///   2. Resolve the codex and copilot packs and check the same
 ///   3. Resolve the claude pack with the service set to false and check that
 ///      no service is enabled
 #[test]
@@ -269,6 +270,10 @@ fn agent_packs_enable_their_service_unless_project_turns_it_off() {
     assert_eq!(net.services.get("openai"), Some(&true));
     assert_eq!(net.rules["codex"].allow, ["api.openai.com:443"]);
     crate::network::check_passthrough(net).unwrap();
+
+    let copilot = resolve_project_toml("[packs]\ncopilot = { version = 1 }\n").unwrap();
+    assert_eq!(copilot.values.network.services.get("github"), Some(&true));
+    crate::network::check_passthrough(&copilot.values.network).unwrap();
 
     let off = resolve_project_toml(
         "[packs]\nclaude = { version = 1 }\n[network.services]\nanthropic = false\n",
@@ -418,4 +423,31 @@ fn git_pack_sets_host_commit_identity() {
     );
     assert_eq!(env.guest_value("GIT_COMMITTER_NAME"), Some("Env Committer"));
     assert_eq!(env.guest_value("GIT_COMMITTER_EMAIL"), None);
+}
+
+/// Test that the args of the github pack switch the service, the sign-in
+/// mount and the SSH rule on and off.
+///   1. Resolve the pack with the default args and check the service, the
+///      mount and the passthrough SSH rule
+///   2. Resolve it with both args off and check that nothing is set
+#[test]
+fn github_pack_args_switch_cli_and_ssh_parts() {
+    let on = resolve_project_toml("[packs]\ngithub = { version = 1 }\n").unwrap();
+    let net = &on.values.network;
+    assert_eq!(net.services.get("github"), Some(&true));
+    assert_eq!(
+        net.rules["github-ssh"].allow,
+        ["github.com:22", "ssh.github.com:443"]
+    );
+    assert!(net.rules["github-ssh"].passthrough);
+    assert!(on.values.mounts.contains_key("gh-config"));
+    crate::network::check_passthrough(net).unwrap();
+
+    let off = resolve_project_toml(
+        "[packs]\ngithub = { version = 1, args = { cli = false, allow-ssh = false } }\n",
+    )
+    .unwrap();
+    assert!(off.values.network.services.is_empty());
+    assert!(off.values.network.rules.is_empty());
+    assert!(off.values.mounts.is_empty());
 }

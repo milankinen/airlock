@@ -197,8 +197,8 @@ impl Provider for AnthropicOauth {
         TOKEN_PATH
     }
 
-    fn revoke_path(&self) -> &'static str {
-        REVOKE_PATH
+    fn revoke_path(&self) -> Option<&'static str> {
+        Some(REVOKE_PATH)
     }
 
     /// Only the access token, because `setup-token` issues no refresh

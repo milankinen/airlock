@@ -1,6 +1,6 @@
 //! A fake OAuth provider behind a network service. It has the token host
-//! and the API host of Anthropic or OpenAI as local TLS upstreams, and the
-//! service that uses them. It also has the guest side of the sign-in, the
+//! and the API host of Anthropic, OpenAI or GitHub as local TLS upstreams,
+//! and the service that uses them. It also has the guest side of the sign-in, the
 //! token requests and the API calls through the proxy.
 
 use std::io::Write as _;
@@ -27,7 +27,7 @@ use super::upstream::{FakeUpstream, GuestResponse, Seen, SeenLog, guest_request,
 use crate::network::interceptor::Interceptor;
 use crate::services::auth_codes::{Channel, PendingCodes};
 use crate::services::store::{GrantSummary, TokenStore, list_grants, now_ms};
-use crate::services::{ServiceId, anthropic, openai};
+use crate::services::{ServiceId, anthropic, github, openai};
 
 /// The proxy client of the guest.
 pub type Proxy = network_proxy::Client;
@@ -52,6 +52,20 @@ pub const CLAUDE_MANUAL: &str = "https://platform.claude.com/oauth/code/callback
 pub const CODEX_DEVICE: &str = "https://auth.openai.com/deviceauth/callback";
 /// The PKCE verifier of each exchange that the guest sends.
 pub const VERIFIER: &str = "v";
+/// The OAuth client of the GitHub CLI.
+pub const GH_CLIENT_ID: &str = "178c6fc778ccc68e1d6a";
+/// The device code of a GitHub sign-in that the user approved.
+pub const GH_DEVICE_CODE: &str = "3584d83530557fdd1f46af8289938c8ef79f9dc5";
+/// The device code of a GitHub sign-in that waits for the user.
+pub const GH_PENDING_DEVICE_CODE: &str = "0000d83530557fdd1f46af8289938c8ef79f0000";
+/// The user code of a GitHub sign-in.
+pub const GH_USER_CODE: &str = "ABCD-1234";
+/// The user id of the GitHub account.
+pub const GH_USER_ID: i64 = 4242;
+/// The login name of the GitHub account.
+pub const GH_LOGIN: &str = "octocat";
+/// The scopes of a GitHub CLI sign-in.
+pub const GH_SCOPE: &str = "gist,read:org,repo";
 
 /// The S256 PKCE challenge of `verifier`.
 pub fn challenge_of(verifier: &str) -> String {
@@ -100,6 +114,10 @@ pub struct Options {
     /// Fields that the code exchange answer has in addition to the usual
     /// fields. A field with a usual name replaces the usual value.
     pub exchange_extra: Option<Value>,
+    /// GitHub issues the tokens of a GitHub App: `ghu_` access tokens that
+    /// expire, and `ghr_` refresh tokens. Else it issues `gho_` access
+    /// tokens and no refresh token.
+    pub github_app: bool,
 }
 
 impl Default for Options {
@@ -111,6 +129,7 @@ impl Default for Options {
             gzip: false,
             revoke_status: 200,
             exchange_extra: None,
+            github_app: false,
         }
     }
 }
@@ -228,6 +247,15 @@ impl FakeProvider {
                 ),
                 format!("v1.REAL-RT-{n}-{}", "x_Y-".repeat(15)),
             ),
+            // The real lengths: 36 base62 characters after an access prefix,
+            // and 76 after the refresh prefix.
+            ServiceId::Github => (
+                format!(
+                    "{}REAL{n:0>32}",
+                    if self.opts.github_app { "ghu_" } else { "gho_" }
+                ),
+                format!("ghr_REAL{n:0>72}"),
+            ),
         };
         *self.access.lock().unwrap() = access;
         *self.refresh.lock().unwrap() = refresh;
@@ -317,13 +345,25 @@ impl FakeProvider {
             }
             return self.token(&seen);
         }
-        if post && path == revoke_path(self.service) {
+        if post && Some(path) == revoke_path(self.service) {
             let gate = self.revoke_gate.lock().unwrap().take();
             if let Some(gate) = gate {
                 gate.hold().await;
             }
             let status = StatusCode::from_u16(self.opts.revoke_status).unwrap();
             return (status, axum::Json(json!({}))).into_response();
+        }
+        if post && path == "/login/device/code" {
+            return github_answer(
+                &seen,
+                json!({
+                    "device_code": GH_DEVICE_CODE,
+                    "user_code": GH_USER_CODE,
+                    "verification_uri": "https://github.com/login/device",
+                    "expires_in": 899,
+                    "interval": 5,
+                }),
+            );
         }
         if post && path == "/api/accounts/deviceauth/token" {
             return axum::Json(json!({
@@ -333,13 +373,20 @@ impl FakeProvider {
             }))
             .into_response();
         }
-        let bearer = format!("Bearer {}", self.access());
-        let authorized = seen.header("authorization") == Some(bearer.as_str())
-            || seen.header("x-api-key") == Some(REAL_API_KEY);
+        let access = self.access();
+        let authorization = seen.header("authorization").unwrap_or_default();
+        let authorized = authorization == format!("Bearer {access}")
+            || seen.header("x-api-key") == Some(REAL_API_KEY)
+            || (self.service == ServiceId::Github
+                && (authorization == format!("token {access}")
+                    || basic_password(authorization).as_deref() == Some(access.as_str())));
         if !authorized {
             return (StatusCode::UNAUTHORIZED, "no").into_response();
         }
         match path {
+            "/user" if self.service == ServiceId::Github => {
+                axum::Json(json!({ "id": GH_USER_ID, "login": GH_LOGIN })).into_response()
+            }
             "/api/oauth/claude_cli/create_api_key" => {
                 self.json(json!({ "raw_key": REAL_API_KEY, "name": "claude-code" }))
             }
@@ -373,6 +420,9 @@ impl FakeProvider {
     fn token(&self, seen: &Seen) -> Response {
         let body: Value = serde_json::from_str(&seen.body)
             .unwrap_or_else(|_| serde_json::to_value(form_fields(&seen.body)).unwrap());
+        if self.service == ServiceId::Github {
+            return self.github_token(seen, &body);
+        }
         let invalid_grant = (
             StatusCode::BAD_REQUEST,
             axum::Json(json!({ "error": "invalid_grant" })),
@@ -417,6 +467,36 @@ impl FakeProvider {
         }
     }
 
+    /// Answer a GitHub token request: a device poll or a refresh. GitHub
+    /// answers errors with `200`. The answer is JSON or a form, as the
+    /// request accepts.
+    fn github_token(&self, seen: &Seen, body: &Value) -> Response {
+        let error = |code: &str| {
+            json!({
+                "error": code,
+                "error_description": "see the docs",
+                "error_uri": "https://docs.github.com",
+            })
+        };
+        let answer = match body["grant_type"].as_str() {
+            Some("urn:ietf:params:oauth:grant-type:device_code") => {
+                match body["device_code"].as_str() {
+                    Some(GH_DEVICE_CODE) => self.exchange_answer(),
+                    Some(GH_PENDING_DEVICE_CODE) => error("authorization_pending"),
+                    _ => error("incorrect_device_code"),
+                }
+            }
+            Some("refresh_token") if body["refresh_token"] == self.refresh().as_str() => {
+                let n = self.refreshes.fetch_add(1, Ordering::SeqCst) + 1;
+                self.rotate(n);
+                self.exchange_answer()
+            }
+            Some("refresh_token") => error("bad_refresh_token"),
+            _ => error("unsupported_grant_type"),
+        };
+        github_answer(seen, answer)
+    }
+
     /// The answer to a successful code exchange, in the form of each
     /// provider.
     fn exchange_answer(&self) -> Value {
@@ -444,8 +524,56 @@ impl FakeProvider {
                 "refresh_token": self.refresh(),
                 "expires_in": self.opts.expires_in,
             }),
+            ServiceId::Github if self.opts.github_app => json!({
+                "access_token": self.access(),
+                "expires_in": self.opts.expires_in,
+                "refresh_token": self.refresh(),
+                "refresh_token_expires_in": 15_897_600,
+                "scope": "",
+                "token_type": "bearer",
+            }),
+            ServiceId::Github => json!({
+                "access_token": self.access(),
+                "scope": GH_SCOPE,
+                "token_type": "bearer",
+            }),
         }
     }
+}
+
+/// The password of a `Basic` authorization value, if it parses.
+fn basic_password(authorization: &str) -> Option<String> {
+    let encoded = authorization.strip_prefix("Basic ")?;
+    let decoded = String::from_utf8(
+        base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .ok()?,
+    )
+    .ok()?;
+    Some(decoded.split_once(':')?.1.to_string())
+}
+
+/// A GitHub answer with the fields of `value`: JSON if the request
+/// accepts JSON, else a form. GitHub answers token requests this way.
+fn github_answer(seen: &Seen, value: Value) -> Response {
+    if seen.header("accept").is_some_and(|a| a.contains("json")) {
+        return axum::Json(value).into_response();
+    }
+    let mut form = url::form_urlencoded::Serializer::new(String::new());
+    for (k, v) in value.as_object().unwrap() {
+        match v {
+            Value::String(s) => form.append_pair(k, s),
+            other => form.append_pair(k, &other.to_string()),
+        };
+    }
+    (
+        [(
+            "content-type",
+            "application/x-www-form-urlencoded; charset=utf-8",
+        )],
+        form.finish(),
+    )
+        .into_response()
 }
 
 /// The path of the token endpoint of `service`.
@@ -453,14 +581,16 @@ fn token_path(service: ServiceId) -> &'static str {
     match service {
         ServiceId::Anthropic => "/v1/oauth/token",
         ServiceId::Openai => "/oauth/token",
+        ServiceId::Github => "/login/oauth/access_token",
     }
 }
 
-/// The path of the revoke endpoint of `service`.
-fn revoke_path(service: ServiceId) -> &'static str {
+/// The path of the revoke endpoint of `service`, if it has one.
+fn revoke_path(service: ServiceId) -> Option<&'static str> {
     match service {
-        ServiceId::Anthropic => "/v1/oauth/token/revoke",
-        ServiceId::Openai => "/oauth/revoke",
+        ServiceId::Anthropic => Some("/v1/oauth/token/revoke"),
+        ServiceId::Openai => Some("/oauth/revoke"),
+        ServiceId::Github => None,
     }
 }
 
@@ -469,14 +599,17 @@ pub fn client_id(service: ServiceId) -> &'static str {
     match service {
         ServiceId::Anthropic => CLAUDE_CLIENT_ID,
         ServiceId::Openai => CODEX_CLIENT_ID,
+        ServiceId::Github => GH_CLIENT_ID,
     }
 }
 
-/// The loopback callback port and `redirect_uri` of a sign-in.
+/// The loopback callback port and `redirect_uri` of a sign-in. Panics for
+/// GitHub, which has no loopback sign-in.
 fn loopback(service: ServiceId) -> (u16, &'static str) {
     match service {
         ServiceId::Anthropic => (40000, "http://localhost:40000/callback"),
         ServiceId::Openai => (1455, "http://127.0.0.1:1455/auth/callback"),
+        ServiceId::Github => panic!("github has no loopback sign-in"),
     }
 }
 
@@ -499,11 +632,11 @@ pub struct Setup {
 impl Setup {
     /// Bind the fake upstreams for `service_id` and make the service, its
     /// store and its pending codes. The API host gets its own upstream
-    /// unless it is on the token host.
+    /// unless it is on the token host (Anthropic only).
     pub fn new(service_id: ServiceId, opts: Options) -> Self {
         let alpn: &[&[u8]] = &[b"h2", b"http/1.1"];
         let token = FakeUpstream::bind(alpn);
-        let api = (opts.api != ApiHost::TokenHost || service_id == ServiceId::Openai)
+        let api = (opts.api != ApiHost::TokenHost || service_id != ServiceId::Anthropic)
             .then(|| FakeUpstream::bind(alpn));
         let api_endpoint = api.as_ref().unwrap_or(&token).endpoint();
         let (home, store) = test_store();
@@ -526,6 +659,20 @@ impl Setup {
                 store.clone(),
                 token.client_tls(),
                 codes.clone(),
+            )),
+            // The service also reads the profile on the API host.
+            ServiceId::Github => Rc::new(github::Github::new(
+                github::Endpoints {
+                    github: token.endpoint(),
+                    copilot: vec![],
+                    api: api_endpoint,
+                },
+                store.clone(),
+                Arc::new(airlock_test_utils::tls_trusting(&format!(
+                    "{}\n{}",
+                    token.ca_pem(),
+                    api.as_ref().unwrap().ca_pem()
+                ))),
             )),
         };
         Self {
@@ -667,7 +814,7 @@ impl Running {
     /// A POST of JSON `body` to the revoke endpoint.
     pub async fn post_revoke(&self, body: &Value) -> GuestResponse {
         self.on_token_host(post(
-            revoke_path(self.service),
+            revoke_path(self.service).expect("the service has a revoke"),
             "application/json",
             &body.to_string(),
         ))
@@ -713,8 +860,53 @@ impl Running {
                     .append_pair("code_verifier", VERIFIER)
                     .finish(),
             ),
+            // The device code is the code of a GitHub sign-in.
+            ServiceId::Github => return self.poll_device(client_id, code, None).await,
         };
         self.on_token_host(req).await
+    }
+
+    /// Send the GitHub device poll of the guest as `gh` sends it: a form.
+    /// Args:
+    ///  - `client_id`: The OAuth client
+    ///  - `device_code`: The device code
+    ///  - `accept`: The `Accept` header, if any. `gh` sends none.
+    pub async fn poll_device(
+        &self,
+        client_id: &str,
+        device_code: &str,
+        accept: Option<&str>,
+    ) -> GuestResponse {
+        let mut req = post(
+            token_path(self.service),
+            "application/x-www-form-urlencoded",
+            &url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("client_id", client_id)
+                .append_pair("device_code", device_code)
+                .append_pair("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
+                .finish(),
+        );
+        if let Some(accept) = accept {
+            req.headers_mut().insert("accept", accept.parse().unwrap());
+        }
+        self.on_token_host(req).await
+    }
+
+    /// Sign in to GitHub: poll the approved device code with JSON answers.
+    /// Checks that the answer has no real token.
+    /// Returns:
+    ///   The JSON answer.
+    pub async fn github_sign_in(&self) -> Value {
+        let resp = self
+            .poll_device(GH_CLIENT_ID, GH_DEVICE_CODE, Some("application/json"))
+            .await;
+        assert_eq!(resp.status, 200, "{}", resp.body);
+        assert!(
+            !resp.body.contains("REAL"),
+            "a real token reached the guest: {}",
+            resp.body
+        );
+        resp.json()
     }
 
     /// The fields of the code exchange of the guest.
@@ -789,7 +981,7 @@ impl Running {
             .seen
             .all()
             .into_iter()
-            .filter(|s| s.path == revoke_path(self.service))
+            .filter(|s| Some(s.path.as_str()) == revoke_path(self.service))
             .map(|s| serde_json::from_str(&s.body).unwrap())
             .collect()
     }

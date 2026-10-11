@@ -3075,6 +3075,10 @@ pub mod services {
     /// Error when a token is not a JWT and so has no fake JWT.
     pub const TOKEN_NOT_JWT: &str = "the token is no JWT";
 
+    /// Error when a token format that has no surrogates gets a token to
+    /// replace.
+    pub const TOKEN_HAS_NO_SURROGATE: &str = "the token format has no surrogates";
+
     /// Error when the body of an API answer fails to read.
     pub fn api_answer(error: impl Display) -> String {
         format!("API answer: {error}")
@@ -3104,6 +3108,12 @@ pub mod services {
     /// Refusal reason when a URL parameter does not appear exactly once.
     pub fn expected_one_param(name: impl Display, found: impl Display) -> String {
         format!("expected one {name}, found {found}")
+    }
+
+    /// Refusal reason when a device page URL has other query parameters
+    /// than `allowed`, or one of them twice.
+    pub fn device_page_params(allowed: impl Display) -> String {
+        format!("the URL can have only these parameters, each one once: {allowed}")
     }
 
     /// Refusal reason when the `client_id` is empty.

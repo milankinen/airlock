@@ -435,7 +435,7 @@ pub struct Network {
     /// Unix socket forwarding from host to guest.
     #[config(default)]
     pub sockets: BTreeMap<String, SocketForward>,
-    /// Network services by name (`anthropic`, `openai`). `true` lets
+    /// Network services by name (`anthropic`, `openai`, `github`). `true` lets
     /// airlock run the sign-in of the agent and keep its real tokens on the
     /// host (see [`crate::services`]). All are off by default. An empty map
     /// is not serialized, thus configs without services serialize as

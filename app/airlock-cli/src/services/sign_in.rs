@@ -1,10 +1,13 @@
-//! Loopback sign-ins of the network services.
+//! Browser sign-ins of the network services.
 //!
 //! The agent signs in inside the sandbox. Its sign-in page opens in the
 //! host's browser through the browser bridge, and the agent waits for the
 //! OAuth callback on a loopback port of the guest. This module decides
 //! which sign-in pages the guest can open and which callbacks they can
 //! use. It then forwards the callback port from the host into the guest.
+//!
+//! A device-code sign-in has no callback. Its device page opens only at
+//! its exact address.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -309,6 +312,39 @@ fn check_redirect(raw: &str, page: &SignInPage) -> Result<u16, String> {
         return Err(crate::messages::services::callback_port_not_allowed(port));
     }
     Ok(port)
+}
+
+/// The device page of a device-code sign-in: a page where the user types
+/// the code that the agent shows. It has no callback.
+///
+/// The page opens only at its exact host and path (`https`, default
+/// port). The query can contain only the allowed parameters, each one at
+/// most once.
+pub struct DevicePage {
+    /// Exact host of the page.
+    pub host: &'static str,
+    /// Exact path of the page.
+    pub path: &'static str,
+    /// Query parameters that the URL can have.
+    pub params: &'static [&'static str],
+}
+
+impl BrowserGrant for DevicePage {
+    fn allow(&self, url: &Url) -> GrantAnswer {
+        if url.host_str() != Some(self.host) || url.path() != self.path {
+            return GrantAnswer::NotMine;
+        }
+        let mut seen = HashSet::new();
+        for (k, _) in url.query_pairs() {
+            if !self.params.contains(&k.as_ref()) || !seen.insert(k.clone()) {
+                return GrantAnswer::Refuse(crate::messages::services::refused_to_open_page(
+                    format!("{}{}", self.host, self.path),
+                    crate::messages::services::device_page_params(self.params.join(", ")),
+                ));
+            }
+        }
+        GrantAnswer::Allow
+    }
 }
 
 #[cfg(test)]

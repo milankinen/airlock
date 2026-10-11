@@ -8,6 +8,6 @@ sandboxes with the same agent share them.
 - [OpenAI Codex](./agents/codex.md) (`codex`)
 - [GitHub Copilot CLI](./agents/copilot.md) (`copilot`)
 
-Claude Code and Codex sign in inside the sandbox, but the real tokens
-stay on the host. See
+Claude Code, Codex and Copilot CLI sign in inside the sandbox, but the
+real tokens stay on the host. See
 [Network services](../configuration/network.md#network-services).

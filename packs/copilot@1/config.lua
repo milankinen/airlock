@@ -28,6 +28,12 @@ config.env = {
 }
 
 config.network = {
+    -- The github service owns github.com, api.github.com and the Copilot
+    -- API hosts. With `/login` (device code flow), the real token stays
+    -- on the host and Copilot gets a surrogate.
+    services = {
+        github = true,
+    },
     rules = {
         -- Injection covers all hosts that this rule allows (also the
         -- telemetry hosts under *.githubcopilot.com). The token leaves the

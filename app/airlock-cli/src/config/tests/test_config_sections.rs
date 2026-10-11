@@ -226,7 +226,7 @@ fn malformed_network_targets_and_unknown_services_are_reported_together() {
     assert_eq!(lines[0], "invalid configuration");
     assert_eq!(
         lines[1],
-        "* `network.services.gemini` unknown service (known: anthropic, openai)"
+        "* `network.services.gemini` unknown service (known: anthropic, openai, github)"
     );
     assert!(
         lines[2].starts_with("* `network.rules.api.allow` "),

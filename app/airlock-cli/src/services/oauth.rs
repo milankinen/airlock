@@ -14,13 +14,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Either, Full, Limited};
 use hyper::header::{
     ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HOST,
     HeaderMap, HeaderName, HeaderValue, TRANSFER_ENCODING, USER_AGENT,
 };
-use hyper::{Request, Response, StatusCode};
+use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde_json::{Map, Value, json};
@@ -83,6 +85,8 @@ pub struct Account {
 ///  * Shape of the refresh request (Claude Code's refresh does not ask for
 ///    `org:create_api_key`).
 ///  * The `create_api_key` endpoint that creates secrets (rate limit).
+///  * Credential schemes, error answers with a 2xx status, the profile
+///    read of a new grant, and a revoke that can be missing (GitHub).
 ///
 /// The trait is `Sync`, so a `&'static dyn Provider` is `Send`. The tasks
 /// of [`Grants`] that hold it are local tasks, which do not need this.
@@ -96,8 +100,10 @@ pub trait Provider: Sync {
     /// Path of the token endpoint (exchange, refresh).
     fn token_path(&self) -> &'static str;
 
-    /// Path of the revoke endpoint.
-    fn revoke_path(&self) -> &'static str;
+    /// Path of the revoke endpoint, or `None` if the provider has no
+    /// revoke that the proxy can call. Then a sign-out or a replaced grant
+    /// only deletes the grant in the store.
+    fn revoke_path(&self) -> Option<&'static str>;
 
     /// The main tokens that an exchange answer must contain.
     fn exchange_requires(&self) -> &'static [TokenKind];
@@ -127,10 +133,112 @@ pub trait Provider: Sync {
     fn revoke_names_client(&self, _hint: &str) -> bool {
         true
     }
+
+    /// The schemes of `Authorization` values that the credential swap
+    /// accepts ([`Grants::swap_headers`]).
+    fn auth_schemes(&self) -> &'static [AuthScheme] {
+        &[AuthScheme::Bearer]
+    }
+
+    /// Whether the token endpoint can answer an error with a 2xx status
+    /// and an `error` field. Then such an answer is an error, not a token
+    /// answer.
+    fn errors_with_ok(&self) -> bool {
+        false
+    }
+
+    /// Path of the profile endpoint on the API host, or `None`. If the
+    /// exchange answer names no account, the proxy reads the profile with
+    /// the new real access token ([`Grants::with_profile`]).
+    fn profile_path(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Get the account of a profile answer (see [`Self::profile_path`]).
+    fn profile_account(&self, _profile: &Map<String, Value>) -> Account {
+        Account {
+            id: None,
+            email: None,
+            organization: None,
+        }
+    }
 }
 
-/// The proxy's own HTTPS client for the token endpoint of a provider.
-/// Uses the proxy's TLS client config (system roots).
+/// A scheme of an `Authorization` value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthScheme {
+    /// `Bearer <token>`.
+    Bearer,
+    /// `token <token>`.
+    Token,
+    /// `Basic <base64 of user:token>`. The swap keeps the user name.
+    Basic,
+}
+
+impl AuthScheme {
+    /// The scheme name as the proxy writes it.
+    fn name(self) -> &'static str {
+        match self {
+            AuthScheme::Bearer => "Bearer",
+            AuthScheme::Token => "token",
+            AuthScheme::Basic => "Basic",
+        }
+    }
+}
+
+/// A credential header value, split into its token and the parts around
+/// it.
+struct HeaderCredential {
+    /// The scheme of an `Authorization` value. `None` if the full value is
+    /// the token (`x-api-key`).
+    scheme: Option<AuthScheme>,
+    /// The user name of a `Basic` value.
+    user: String,
+    /// The token.
+    token: String,
+}
+
+impl HeaderCredential {
+    /// Split an `Authorization` value of one of `schemes`.
+    /// Returns:
+    ///   `None` if the scheme is not in `schemes` or the value does not
+    ///   parse.
+    fn parse(value: &str, schemes: &[AuthScheme]) -> Option<Self> {
+        let (name, rest) = value.split_once(' ')?;
+        let rest = rest.trim();
+        let scheme = schemes
+            .iter()
+            .copied()
+            .find(|s| name.eq_ignore_ascii_case(s.name()))?;
+        let (user, token) = if scheme == AuthScheme::Basic {
+            let decoded = String::from_utf8(BASE64.decode(rest).ok()?).ok()?;
+            let (user, token) = decoded.split_once(':')?;
+            (user.to_string(), token.to_string())
+        } else {
+            (String::new(), rest.to_string())
+        };
+        Some(Self {
+            scheme: Some(scheme),
+            user,
+            token,
+        })
+    }
+
+    /// Make the header value again with `token` in place of the token.
+    fn with_token(&self, token: &str) -> String {
+        match self.scheme {
+            None => token.to_string(),
+            Some(AuthScheme::Basic) => {
+                format!("Basic {}", BASE64.encode(format!("{}:{token}", self.user)))
+            }
+            Some(scheme) => format!("{} {token}", scheme.name()),
+        }
+    }
+}
+
+/// The proxy's own HTTPS client for the token endpoint (or the profile
+/// endpoint) of a provider. Uses the proxy's TLS client config (system
+/// roots).
 #[derive(Clone)]
 pub struct Upstream {
     tls: Arc<rustls::ClientConfig>,
@@ -147,9 +255,33 @@ impl Upstream {
     /// Returns:
     ///   The status and the body (at most [`BODY_LIMIT`] bytes).
     pub async fn post_json(&self, path: &str, body: &Value) -> anyhow::Result<(StatusCode, Bytes)> {
+        self.send(
+            Method::POST,
+            path,
+            None,
+            Some(body.to_string().into_bytes()),
+        )
+        .await
+    }
+
+    /// Send `GET path` with `Authorization: Bearer <bearer>`, with a
+    /// [`UPSTREAM_TIMEOUT`].
+    /// Returns:
+    ///   The status and the body (at most [`BODY_LIMIT`] bytes).
+    pub async fn get_json(&self, path: &str, bearer: &str) -> anyhow::Result<(StatusCode, Bytes)> {
+        self.send(Method::GET, path, Some(bearer), None).await
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        bearer: Option<&str>,
+        body: Option<Vec<u8>>,
+    ) -> anyhow::Result<(StatusCode, Bytes)> {
         tokio::time::timeout(
             UPSTREAM_TIMEOUT,
-            self.post_unbounded(path, body.to_string().into_bytes()),
+            self.send_unbounded(method, path, bearer, body),
         )
         .await
         .map_err(|_| {
@@ -159,10 +291,12 @@ impl Upstream {
         })?
     }
 
-    async fn post_unbounded(
+    async fn send_unbounded(
         &self,
+        method: Method,
         path: &str,
-        body: Vec<u8>,
+        bearer: Option<&str>,
+        body: Option<Vec<u8>>,
     ) -> anyhow::Result<(StatusCode, Bytes)> {
         let host = self.endpoint.host();
         let port = self.endpoint.port();
@@ -183,13 +317,23 @@ impl Upstream {
                 tracing::debug!("token endpoint connection: {e}");
             }
         });
-        let req = Request::post(path)
+        let mut req = Request::builder()
+            .method(method)
+            .uri(path)
             .header(HOST, self.endpoint.authority())
-            .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json")
             .header(ACCEPT_ENCODING, "identity")
-            .header(USER_AGENT, concat!("airlock/", env!("CARGO_PKG_VERSION")))
-            .body(Full::new(Bytes::from(body)))?;
+            .header(USER_AGENT, concat!("airlock/", env!("CARGO_PKG_VERSION")));
+        if body.is_some() {
+            req = req.header(CONTENT_TYPE, "application/json");
+        }
+        if let Some(bearer) = bearer {
+            let mut value = HeaderValue::from_str(&format!("Bearer {bearer}"))
+                .map_err(|_| anyhow!(crate::messages::services::STORED_TOKEN_NOT_HEADER_VALUE))?;
+            value.set_sensitive(true);
+            req = req.header(AUTHORIZATION, value);
+        }
+        let req = req.body(Full::new(Bytes::from(body.unwrap_or_default())))?;
         let resp = sender.send_request(req).await?;
         let status = resp.status();
         let body = read_body(resp.into_body()).await?;
@@ -472,7 +616,7 @@ pub async fn backstop(
 }
 
 /// Whether the `Content-Type` is JSON (`application/json` or `+json`).
-fn is_json(headers: &HeaderMap) -> bool {
+pub fn is_json(headers: &HeaderMap) -> bool {
     mime_type(headers).is_some_and(|mime| mime == "application/json" || mime.ends_with("+json"))
 }
 
@@ -498,8 +642,8 @@ fn content_length(headers: &HeaderMap) -> Option<usize> {
 /// rules put into this request. Then airlock injected it, so it belongs
 /// to the user.
 /// Args:
-///  - `value`: A credential header value, or the token of a `Bearer`
-///    value
+///  - `value`: A credential header value, or the token of an
+///    `Authorization` value
 ///  - `injected`: Secrets that the inject rules put into the request.
 pub fn is_injected(value: &str, injected: &[InjectedSecret]) -> bool {
     !value.is_empty() && injected.iter().any(|s| s.real == value)
@@ -542,12 +686,6 @@ pub fn random_account_id() -> anyhow::Result<String> {
     ))
 }
 
-/// Get the token of an `Authorization: Bearer <token>` value.
-fn bearer_token(value: &str) -> Option<&str> {
-    let (scheme, token) = value.split_once(' ')?;
-    scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
-}
-
 /// Make the URI that an allowed route forwards: `uri` with the path
 /// `path` and no query. Never the guest's spelling of the path. Keeps the
 /// scheme and authority of an HTTP/2 request ([`pin_authority`]).
@@ -568,12 +706,18 @@ pub fn route_to(req: &mut Request<ResponseBody>, path: &str) -> anyhow::Result<(
     Ok(())
 }
 
-/// Get the scopes of the `scope` field of a token answer.
+/// Get the scopes of the `scope` field of a token answer. Spaces and
+/// commas separate the scopes.
 pub fn scopes_of(answer: &Map<String, Value>) -> Vec<String> {
     answer
         .get("scope")
         .and_then(Value::as_str)
-        .map(|s| s.split_whitespace().map(String::from).collect())
+        .map(|s| {
+            s.split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -896,6 +1040,9 @@ pub struct Grants {
     /// The shared token store.
     pub store: Arc<TokenStore>,
     upstream: Upstream,
+    /// Client of the API host for the profile of a new grant
+    /// ([`Provider::profile_path`]).
+    profile: Option<Upstream>,
     /// True after the warning that the store cannot be read is logged.
     store_warned: std::cell::Cell<bool>,
 }
@@ -912,8 +1059,17 @@ impl Grants {
             provider,
             store,
             upstream,
+            profile: None,
             store_warned: std::cell::Cell::new(false),
         }
+    }
+
+    /// Read the profile of a new grant with `upstream`, the client of the
+    /// API host (see [`Provider::profile_path`]).
+    #[must_use]
+    pub fn with_profile(mut self, upstream: Upstream) -> Self {
+        self.profile = Some(upstream);
+        self
     }
 
     fn service(&self) -> ServiceId {
@@ -927,10 +1083,12 @@ impl Grants {
     /// Replace the surrogate credential of an API request with its real
     /// value.
     ///
-    /// Only `Authorization: Bearer <token>` and `x-api-key: <value>`
-    /// change, and only if the full token or value is a known access or
-    /// API-key surrogate of the service. An injected masked secret passes
-    /// unchanged. All other headers keep their surrogates, because an
+    /// Only `Authorization` and `x-api-key: <value>` change, and only if
+    /// the full token or value is a known access or API-key surrogate of
+    /// the service. The `Authorization` value must have a scheme of
+    /// [`Provider::auth_schemes`]. The swap keeps the scheme (and the user
+    /// name of `Basic`). An injected masked secret, as the full value or
+    /// as the token, passes unchanged. All other headers keep their surrogates, because an
     /// upstream can reflect a header (an `Origin` into
     /// `Access-Control-Allow-Origin`, a value into an error message).
     /// Request bodies never change.
@@ -959,6 +1117,7 @@ impl Grants {
         sign_in_again: fn() -> Response<ResponseBody>,
     ) -> anyhow::Result<Result<Swapped, Response<ResponseBody>>> {
         let formats = self.formats();
+        let schemes = self.provider.auth_schemes();
         let mut credential = Credential::None;
         let mut snapshot: Option<Arc<Snapshot>> = None;
         for name in [AUTHORIZATION, X_API_KEY] {
@@ -969,11 +1128,16 @@ impl Grants {
             headers.remove(&name);
             for value in values {
                 let text = value.to_str().unwrap_or_default();
-                let token = if name == AUTHORIZATION {
-                    bearer_token(text)
+                let parsed = if name == AUTHORIZATION {
+                    HeaderCredential::parse(text, schemes)
                 } else {
-                    Some(text)
+                    Some(HeaderCredential {
+                        scheme: None,
+                        user: String::new(),
+                        token: text.to_string(),
+                    })
                 };
+                let token = parsed.as_ref().map(|p| p.token.as_str());
                 let Some(surrogate) = token.filter(|t| formats.is_surrogate(t)) else {
                     if is_injected(text, injected)
                         || token.is_some_and(|t| is_injected(t, injected))
@@ -997,11 +1161,9 @@ impl Grants {
                 if !CREDENTIAL_KINDS.contains(&resolved.kind) {
                     return Ok(Err(foreign_credential(self.service(), to)));
                 }
-                let real = if name == AUTHORIZATION {
-                    format!("Bearer {}", resolved.real)
-                } else {
-                    resolved.real
-                };
+                let real = parsed
+                    .as_ref()
+                    .map_or_else(String::new, |p| p.with_token(&resolved.real));
                 let mut real = HeaderValue::from_str(&real).map_err(|_| {
                     anyhow!(crate::messages::services::STORED_TOKEN_NOT_HEADER_VALUE)
                 })?;
@@ -1092,6 +1254,12 @@ impl Grants {
     /// ([`super::tokens::collect`]). It must also contain the tokens that
     /// the provider requires ([`Provider::exchange_requires`]). Otherwise
     /// the guest gets a local `502 server_error` and nothing is stored.
+    ///
+    /// If the provider answers errors with a 2xx status
+    /// ([`Provider::errors_with_ok`]), an answer with an `error` field goes
+    /// to the guest as an error. If the answer names no account, the
+    /// account comes from the profile ([`Provider::profile_path`]), else it
+    /// is random.
     /// Args:
     ///  - `parts`: Parts of the guest's request
     ///  - `token`: The exchange, with its code already swapped (see
@@ -1129,6 +1297,9 @@ impl Grants {
                 self.service().name()
             )));
         };
+        if self.provider.errors_with_ok() && answer.contains_key("error") {
+            return Ok(relay_error(parts.status, &bytes, formats));
+        }
         let found = match tokens::collect(formats, &answer, OAUTH_KINDS, true) {
             Ok(found) => found,
             Err(refusal) => {
@@ -1148,7 +1319,15 @@ impl Grants {
                 self.service().name()
             )));
         }
-        let account = self.provider.account(&answer);
+        let mut account = self.provider.account(&answer);
+        if account.id.is_none()
+            && let Some(access) = found
+                .iter()
+                .find(|f| f.kind == TokenKind::Access && f.primary)
+            && let Some(profile) = self.profile_account(&access.real).await
+        {
+            account = profile;
+        }
         let tokens = tokens::mint_all(&found)?;
         let surrogates = tokens
             .iter()
@@ -1170,6 +1349,38 @@ impl Grants {
         let mut answer = Value::Object(answer);
         tokens::substitute(&mut answer, &surrogates);
         Ok(rebuilt(parts, Bytes::from(answer.to_string())))
+    }
+
+    /// Read the account of a new grant from the profile endpoint with the
+    /// real access token `access`.
+    /// Returns:
+    ///   `None` if the provider has no profile endpoint, or if the read
+    ///   fails (logged).
+    async fn profile_account(&self, access: &str) -> Option<Account> {
+        let (Some(upstream), Some(path)) = (&self.profile, self.provider.profile_path()) else {
+            return None;
+        };
+        let service = self.service().name();
+        match upstream.get_json(path, access).await {
+            Ok((status, body)) if status.is_success() => {
+                if let Ok(Value::Object(profile)) = serde_json::from_slice::<Value>(&body) {
+                    let account = self.provider.profile_account(&profile);
+                    if account.id.is_some() {
+                        return Some(account);
+                    }
+                }
+                tracing::warn!("{service}: the profile answer names no account");
+                None
+            }
+            Ok((status, _)) => {
+                tracing::warn!("{service}: the provider answered the profile read with {status}");
+                None
+            }
+            Err(e) => {
+                tracing::warn!("{service}: read the profile: {e:#}");
+                None
+            }
+        }
     }
 
     /// Store a new grant (see [`TokenStore::insert_grant`]). Revokes the
@@ -1348,6 +1559,9 @@ async fn relay_one(
             service.name()
         ))));
     };
+    if provider.errors_with_ok() && answer.contains_key("error") {
+        return Ok(Relayed::Refused(relay_error(status, &bytes, formats)));
+    }
     let found = match tokens::collect(formats, &answer, OAUTH_KINDS, true) {
         Ok(found) => found,
         Err(refusal) => {
@@ -1399,7 +1613,7 @@ async fn relay_one(
 }
 
 /// Revoke the real tokens upstream with `client_id`, best effort. Logs
-/// failures.
+/// failures. Does nothing if the provider has no revoke.
 ///
 /// Revokes the refresh token first, if there is one. Then revokes the
 /// access token if the provider revokes access tokens
@@ -1411,6 +1625,9 @@ async fn revoke_tokens(
     access_token: Option<&str>,
     refresh_token: Option<&str>,
 ) {
+    let Some(path) = provider.revoke_path() else {
+        return;
+    };
     let mut tokens = Vec::new();
     if let Some(refresh) = refresh_token {
         tokens.push((refresh, "refresh_token"));
@@ -1426,7 +1643,7 @@ async fn revoke_tokens(
         if provider.revoke_names_client(hint) {
             body["client_id"] = client_id.into();
         }
-        match upstream.post_json(provider.revoke_path(), &body).await {
+        match upstream.post_json(path, &body).await {
             Ok((status, _)) if status.is_success() => {}
             Ok((status, body)) => tracing::warn!(
                 "{service}: the provider answered the revoke of a {hint} with {status} {}",

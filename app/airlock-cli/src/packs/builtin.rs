@@ -273,6 +273,7 @@ values = ["a", "b"]
                 "copilot@1",
                 "docker@1",
                 "git@1",
+                "github@1",
                 "mise@1",
                 "nodejs@1",
                 "python@1",

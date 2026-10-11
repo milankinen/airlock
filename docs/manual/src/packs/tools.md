@@ -6,6 +6,7 @@ registry.
 
 - [Docker](./tools/docker.md) (`docker`)
 - [Git](./tools/git.md) (`git`)
+- [GitHub](./tools/github.md) (`github`)
 - [mise](./tools/mise.md) (`mise`)
 - [Node.js](./tools/nodejs.md) (`nodejs`)
 - [Python](./tools/python.md) (`python`)

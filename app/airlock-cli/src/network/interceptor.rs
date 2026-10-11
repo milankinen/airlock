@@ -33,6 +33,14 @@ pub trait Interceptor {
     /// connections, and never uses passthrough for them.
     fn targets(&self) -> &[NetworkTarget];
 
+    /// Get the ports of the owned hosts that the interceptor does not
+    /// handle and that the network does not deny for it. The normal rules
+    /// decide about them (deny by default, passthrough allowed). The
+    /// network denies all other ports of the owned hosts.
+    fn open_ports(&self) -> &[NetworkTarget] {
+        &[]
+    }
+
     /// Handle one request to an owned host, after Lua middleware.
     ///
     /// The implementation must set the request authority to `to`, replace

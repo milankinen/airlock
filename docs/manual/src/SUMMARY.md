@@ -26,6 +26,7 @@
     - [Tools](./packs/tools.md)
         - [Docker](./packs/tools/docker.md)
         - [Git](./packs/tools/git.md)
+        - [GitHub](./packs/tools/github.md)
         - [mise](./packs/tools/mise.md)
         - [Node.js](./packs/tools/nodejs.md)
         - [Python](./packs/tools/python.md)

@@ -22,7 +22,7 @@ use crate::rpc::guest_network::GuestNetwork;
 use crate::services::auth_codes::PendingCodes;
 use crate::services::store::{NewGrant, TokenStore};
 use crate::services::tokens::{Token, TokenKind};
-use crate::services::{ServiceId, anthropic, openai};
+use crate::services::{ServiceId, anthropic, github, openai};
 
 /// A grant made without the proxy, with the account `acct`, the client
 /// `client` and `tokens` as `(kind, real, surrogate)`.
@@ -278,6 +278,7 @@ pub struct ProductionServices {
     pub store: Arc<TokenStore>,
     anthropic: Rc<dyn Interceptor>,
     openai: Rc<dyn Interceptor>,
+    github: Rc<dyn Interceptor>,
 }
 
 /// Make the [`ProductionServices`].
@@ -294,14 +295,20 @@ pub fn production_services() -> ProductionServices {
     let openai = Rc::new(openai::Openai::new(
         openai::Endpoints::production(),
         store.clone(),
-        tls,
+        tls.clone(),
         codes,
+    ));
+    let github = Rc::new(github::Github::new(
+        github::Endpoints::production(),
+        store.clone(),
+        tls,
     ));
     ProductionServices {
         _home: home,
         store,
         anthropic,
         openai,
+        github,
     }
 }
 
@@ -321,6 +328,7 @@ impl ProductionServices {
         let interceptor = match service {
             ServiceId::Anthropic => &self.anthropic,
             ServiceId::Openai => &self.openai,
+            ServiceId::Github => &self.github,
         };
         let resp = interceptor
             .send(&Endpoint::new(host, 443), req, injected, next)
