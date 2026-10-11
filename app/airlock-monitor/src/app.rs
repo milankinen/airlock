@@ -38,6 +38,9 @@ pub struct App {
     /// true. Shells without bracketed paste support (for example BusyBox
     /// ash) parse the markers incorrectly and discard the bytes near them.
     pub guest_bracketed_paste: bool,
+    /// Last bytes of the previous guest output chunk. A bracketed paste mode
+    /// sequence can start in one chunk and end in the next.
+    pub output_tail: Vec<u8>,
     /// Runtime settings from the user config.
     pub settings: TuiSettings,
     /// True after a mouse press that went to the guest, until the release.
@@ -66,6 +69,7 @@ impl App {
             network,
             select_hint_at: None,
             guest_bracketed_paste: false,
+            output_tail: Vec::new(),
             settings,
             guest_mouse_held: false,
             approvals: Approvals::default(),

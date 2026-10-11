@@ -451,7 +451,7 @@ where
 {
     match event {
         TuiEvent::Output(data) => {
-            scan_bracketed_paste_mode(&data, &mut app.guest_bracketed_paste);
+            scan_bracketed_paste_mode(&data, &mut app.output_tail, &mut app.guest_bracketed_paste);
             sink.write(&data);
         }
         TuiEvent::Network(ev) => {
@@ -521,21 +521,30 @@ where
 /// the markers incorrectly and discard the bytes near them.
 /// Args:
 ///  - `data`: Chunk of guest PTY output
-///  - `enabled`: Current state. The function changes it when the chunk
+///  - `tail`: Last bytes of the previous chunk. The function updates it.
+///  - `enabled`: Current state. The function changes it when the output
 ///    contains one of the sequences.
-fn scan_bracketed_paste_mode(data: &[u8], enabled: &mut bool) {
-    // A sequence that is split across two chunks is not found. This is
-    // acceptable: the guest sends the sequence again on each prompt redraw,
-    // so one miss corrects itself.
+fn scan_bracketed_paste_mode(data: &[u8], tail: &mut Vec<u8>, enabled: &mut bool) {
+    // A shell sends the sequence again on each prompt, but full-screen
+    // programs such as Claude Code send it one time at startup. Thus a
+    // sequence split across two chunks must also count.
     const ENABLE: &[u8] = b"\x1b[?2004h";
     const DISABLE: &[u8] = b"\x1b[?2004l";
-    for window in data.windows(ENABLE.len()) {
+    const KEEP: usize = ENABLE.len() - 1;
+    let head = &data[..data.len().min(KEEP)];
+    let boundary = [tail.as_slice(), head].concat();
+    for window in boundary
+        .windows(ENABLE.len())
+        .chain(data.windows(ENABLE.len()))
+    {
         if window == ENABLE {
             *enabled = true;
         } else if window == DISABLE {
             *enabled = false;
         }
     }
+    tail.extend_from_slice(&data[data.len().saturating_sub(KEEP)..]);
+    tail.drain(..tail.len().saturating_sub(KEEP));
 }
 
 /// Handle a key event.
