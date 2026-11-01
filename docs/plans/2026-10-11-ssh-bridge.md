@@ -202,5 +202,3 @@ Each phase builds and passes `mise run test`. Commit WIP after each phase.
   - A push to a test repo works.
   - `ls ~/.ssh` and `env | grep SSH` in the sandbox show nothing from the host.
 - `mise format`, clippy clean.
-
-After approval: copy this plan to `docs/plans/2026-10-11-ssh-bridge.md` first.
