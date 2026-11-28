@@ -174,9 +174,10 @@ async fn run(
         let code = match started {
             Ok((mut child, _)) => {
                 tokio::select! {
-                    status = child.wait() => status.ok().and_then(|s| s.code()).unwrap_or(-1),
+                    code = groups.wait(&mut child) => code,
                     _ = &mut stop => {
-                        let killed = graceful_stop(child, daemon.signal, daemon.timeout_ms).await;
+                        let killed =
+                            graceful_stop(child, &groups, daemon.signal, daemon.timeout_ms).await;
                         set_state(if killed { DaemonState::Killed } else { DaemonState::Stopped });
                         return;
                     }
@@ -208,25 +209,29 @@ fn clone_logs(logs: &Logs) -> std::io::Result<(std::fs::File, std::fs::File)> {
 /// exit. Kill the group after `timeout_ms` (`0` waits forever).
 /// Returns:
 ///   `true` if the kill was necessary.
-async fn graceful_stop(mut child: Child, signal: i32, timeout_ms: u32) -> bool {
-    let Some(pgid) = child.id().map(u32::cast_signed) else {
-        let _ = child.wait().await;
-        return false;
-    };
-    if let Some(sig) = spawn::host_signal(signal) {
+async fn graceful_stop(mut child: Child, groups: &Groups, signal: i32, timeout_ms: u32) -> bool {
+    // The group stays recorded until the wait reaps the leader, so the PID
+    // is not free before the kill below.
+    let pgid = child.id().map(u32::cast_signed);
+    if let (Some(pgid), Some(sig)) = (pgid, spawn::host_signal(signal)) {
         // SAFETY: `killpg` has no memory effects.
         unsafe { libc::killpg(pgid, sig) };
     }
     if timeout_ms == 0 {
-        let _ = child.wait().await;
+        groups.wait(&mut child).await;
         return false;
     }
     let timeout = Duration::from_millis(u64::from(timeout_ms));
-    if tokio::time::timeout(timeout, child.wait()).await.is_ok() {
+    if tokio::time::timeout(timeout, groups.wait(&mut child))
+        .await
+        .is_ok()
+    {
         return false;
     }
-    // SAFETY: `killpg` has no memory effects.
-    unsafe { libc::killpg(pgid, libc::SIGKILL) };
-    let _ = child.wait().await;
+    if let Some(pgid) = pgid {
+        // SAFETY: `killpg` has no memory effects.
+        unsafe { libc::killpg(pgid, libc::SIGKILL) };
+    }
+    groups.wait(&mut child).await;
     true
 }

@@ -12,19 +12,23 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use airlock_common::network_capnp::{connect_result, network_proxy};
 use bytes::Bytes;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
-use tokio::task::AbortHandle;
+use tokio::task::{AbortHandle, JoinSet};
 
 use crate::network::io::{ChannelSink, RelayError, RpcTransport};
 use crate::network::reverse_forward::relay_stream;
 
 /// Size limit of a request head.
 const MAX_HEAD: usize = 64 * 1024;
+
+/// Time limit for a client to send the request head.
+const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Headers that the proxy does not send to the host network. The proxy
 /// sets its own `Connection` header.
@@ -47,8 +51,12 @@ impl Proxy {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();
         let task = tokio::task::spawn_local(async move {
+            // The abort of this task drops the set, and that aborts the
+            // client tasks too.
+            let mut clients = JoinSet::new();
             while let Ok((stream, _)) = listener.accept().await {
-                tokio::task::spawn_local(serve_client(stream, network.clone()));
+                while clients.try_join_next().is_some() {}
+                clients.spawn_local(serve_client(stream, network.clone()));
             }
         });
         Ok(Self {
@@ -72,8 +80,9 @@ impl Drop for Proxy {
 /// Serve one client connection: read the request head, send the request
 /// through the host network and relay the bytes.
 async fn serve_client(mut stream: TcpStream, network: network_proxy::Client) {
-    let Some((head, rest)) = read_head(&mut stream).await else {
-        // The client closed or sent a head that is too large.
+    let head = tokio::time::timeout(HEAD_TIMEOUT, read_head(&mut stream)).await;
+    let Ok(Some((head, rest))) = head else {
+        // The client closed, was too slow or sent a head that is too large.
         reply(&mut stream, "400 Bad Request").await;
         return;
     };
