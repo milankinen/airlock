@@ -165,10 +165,7 @@ async fn start_to_host(
 ) -> anyhow::Result<Vec<listen_handle::Client>> {
     let mut handles = Vec::with_capacity(forwards.len());
     for m in forwards {
-        let connector: local_connector::Client = capnp_rpc::new_client(HostConnector {
-            host_port: m.host,
-            connections: connections.clone(),
-        });
+        let connector = host_connector(m.host, connections.clone());
         let mut req = service.bind_host_port_request();
         req.get().set_port(m.guest);
         req.get().set_connector(connector);
@@ -186,6 +183,21 @@ async fn start_to_host(
         handles.push(handle);
     }
     Ok(handles)
+}
+
+/// Make a connector that opens a connection to the host loopback port
+/// `host_port` for each connection that a sandbox listener accepts.
+/// Args:
+///  - `host_port`: Host port of the connections
+///  - `connections`: Task set for the relays of the connections
+pub(crate) fn host_connector(
+    host_port: u16,
+    connections: Rc<RefCell<JoinSet<()>>>,
+) -> local_connector::Client {
+    capnp_rpc::new_client(HostConnector {
+        host_port,
+        connections,
+    })
 }
 
 /// Opens a host loopback connection for each connection that a sandbox

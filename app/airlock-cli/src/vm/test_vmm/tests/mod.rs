@@ -2,3 +2,4 @@
 
 mod test_boot;
 mod test_daemons;
+mod test_loopback;
