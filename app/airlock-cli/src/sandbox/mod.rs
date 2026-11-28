@@ -11,7 +11,7 @@
 //!  * the start work of `airlock start`: config, questions, installs and
 //!    boot, in the sandbox process
 //!  * the sandbox data: locks, run record, disk, CA and project config
-//!  * remove a sandbox, and import a sandbox of an older version
+//!  * remove a sandbox, and replace a sandbox of an older version
 //!
 //! Only one process at a time starts a sandbox, and the kernel frees its
 //! locks when the process exits.
@@ -35,7 +35,6 @@ submodules!(
     lock,
     lookup,
     meta,
-    migrate,
     process,
     registry,
     remove,
@@ -44,7 +43,7 @@ submodules!(
 
 pub use self::disk::{disk_id, ensure_disk, has_disk, reset_disk};
 pub use self::env::{EnvError, MaskedSecret, SandboxEnv};
-pub use self::load::{Project, ensure_cache_dir, open, resolve_env};
+pub use self::load::{Project, open, resolve_env};
 pub use self::lock::SandboxLock;
 pub use self::lookup::{BOXES_DIR, FindOpts, Sandbox, Status, find, get, list};
 pub use self::meta::{read_run_meta, time_ago};

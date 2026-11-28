@@ -28,7 +28,6 @@ use crate::config::config_values::{ImageRef, PullPolicy, Resolution};
 use crate::data_dir::DataDir;
 use crate::oci::credentials::ToRegistryAuth;
 use crate::sandbox::Project;
-use crate::util::PinnedDir;
 use crate::util::verified_path::{self, Refusal, VerifiedPath};
 use crate::vault::Vault;
 use crate::{cache, cli, messages};
@@ -43,13 +42,13 @@ pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bi
 const MAX_LAYER_RECORD_FILE: u64 = 1024 * 1024;
 
 /// Largest cached image file that the host reads. Real files are a few KB.
-/// Defense in depth: the cache entry can come from an old sandbox import.
+/// Defense in depth against a bad cache entry.
 const MAX_IMAGE_FILE: u64 = 4 * 1024 * 1024;
 
-/// File in the sandbox directory with the image digest of an imported old
-/// sandbox, when its image is not in the cache. Empty if the digest is not
-/// known. [`prepare`] uses it as the stored digest, thus a different image
-/// gives the image change question.
+/// File in the sandbox directory with the image digest of a sandbox that an
+/// older airlock version imported, when its image is not in the cache.
+/// Empty if the digest is not known. [`prepare`] uses it as the stored
+/// digest, thus a different image gives the image change question.
 const IMPORT_MARKER: &str = "image.imported";
 
 /// Counter that makes the temp names of image file writes unique in a
@@ -376,47 +375,6 @@ fn use_cached_image(
     );
     sandbox_dir.join("overlay")?.mkdirs()?;
     Ok(image)
-}
-
-/// Take the image of an old sandbox into the new sandbox `sandbox_dir`.
-/// The old `image` file is not copied, because the guest could write it.
-/// Only its digest is used. If the image of that digest is in the cache,
-/// the sandbox links to it. Else, if a disk was imported, the sandbox gets
-/// a marker, and the next [`prepare`] treats the image as changed.
-/// Args:
-///  - `data_dir`: Airlock data directory
-///  - `old`: Directory of the old sandbox
-///  - `sandbox_dir`: Directory of the new sandbox
-///  - `disk_imported`: The import took the disk of the old sandbox
-///
-/// Returns:
-///   Error if the link or the marker cannot be written.
-pub fn import_image(
-    data_dir: &DataDir,
-    old: &PinnedDir,
-    sandbox_dir: &VerifiedPath,
-    disk_imported: bool,
-) -> anyhow::Result<()> {
-    let digest = old
-        .read("image", MAX_IMAGE_FILE)
-        .ok()
-        .flatten()
-        .and_then(|bytes| stored_image_id(&bytes))
-        .filter(|digest| is_sha256_digest(digest));
-    // Use the cache file, not the old file. Only the cache file is trusted.
-    let cached = digest.as_deref().and_then(|digest| {
-        let path = cache::image_path(data_dir, digest).ok()?;
-        read_cached_image(&path).filter(|image| image.image_id == digest)
-    });
-    if let Some(image) = cached {
-        return ensure_image_hardlink(data_dir, &sandbox_dir.join("image")?, &image);
-    }
-    // Without a disk, the image of the old sandbox does not matter.
-    if disk_imported {
-        let marker = digest.unwrap_or_default();
-        sandbox_dir.join(IMPORT_MARKER)?.write(marker)?;
-    }
-    Ok(())
 }
 
 /// Get what to do about a changed image of the sandbox in `sandbox_dir`.

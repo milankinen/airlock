@@ -20,8 +20,8 @@ pub const DISK_FILE: &str = "disk.img";
 /// id that changes with each new image ([`read_id`]).
 pub const DISK_ID_FILE: &str = "disk.id";
 
-/// Size limit of the identity file. Defense in depth: only airlock and the
-/// old sandbox import write the file.
+/// Size limit of the identity file. Defense in depth: only airlock writes
+/// the file.
 pub(crate) const DISK_ID_CAP: u64 = 64;
 
 /// Permission bits of the disk image and its identity file.

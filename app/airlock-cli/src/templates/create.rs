@@ -77,8 +77,7 @@ pub async fn create(
     let project_dir = &build.project;
     // The wizard checks the answers with the user files only. The build
     // project directory has no config files.
-    let local_dir = project_dir.join(".airlock").map_err(anyhow::Error::from)?;
-    let config = config::load(project_dir, &local_dir).map_err(Exit::config)?;
+    let config = config::load(project_dir, None).map_err(Exit::config)?;
     let templates = super::list(&context.data);
     let generated = Box::pin(sandbox::run_template_wizard(
         project_dir,

@@ -3,10 +3,10 @@
 
 use crate::config::config_values::PullPolicy;
 use crate::config::generated::{Clipboard, GeneratedConfig, NewEntry, Target};
-use crate::config::{ConfigOverrides, LayeredConfig, ResolvedConfig};
+use crate::config::{ConfigOverrides, ResolvedConfig};
 use crate::packs::ArgValue;
 use crate::test_cfg::oci::verified_dir;
-use crate::test_cfg::{ConfigDirs, resolve_layers, resolve_project_toml, temp_dir, test_template};
+use crate::test_cfg::{ConfigDirs, resolve_layers, resolve_project_toml, test_template};
 
 /// Return a wizard pack entry at version 1 with the given args.
 fn entry<'a>(name: &'a str, args: Vec<(&'a str, &'a ArgValue)>) -> NewEntry<'a> {
@@ -116,50 +116,25 @@ fn wizard_project_config_resolves_before_save_and_after_reload() {
     );
 }
 
-/// Test that a local wizard config of a project with no sandbox goes to
-/// `.airlock/` with a `.gitignore`, so that git does not see the local file. For a
-/// sandbox in the data directory, it goes to the sandbox directory and the
-/// project gets nothing.
-///   1. Save an empty config for the local target in `.airlock/`
-///   2. Check the `.gitignore`, and that no `airlock.toml` exists
-///   3. Check that the load finds a project config
-///   4. Check that a second save fails
-///   5. Save it in a sandbox directory of a second project, and check that
-///      the load with that directory finds it and the project has no files
+/// Test that a local wizard config goes to the sandbox directory, so that
+/// the project gets no file.
+///   1. Save an empty config for the local target in the sandbox directory
+///   2. Check the path, that the project has no files, and that the load
+///      finds a project config
+///   3. Check that a second save fails
 #[test]
-fn wizard_local_config_goes_to_airlock_dir_or_sandbox_dir() {
+fn wizard_local_config_goes_to_sandbox_dir() {
     let dirs = ConfigDirs::new();
     let generated = GeneratedConfig::new(&dirs.project_dir(), Target::Local, &[], None, None, None);
     assert_eq!(generated.toml, "");
-    assert_eq!(
-        generated.path(),
-        dirs.project_origin(".airlock/airlock.toml")
-    );
-    let local_dir = dirs.project_dir().join(".airlock").unwrap();
-    generated.save(&local_dir).unwrap();
-    assert_eq!(
-        std::fs::read_to_string(dirs.project().join(".airlock/.gitignore")).unwrap(),
-        "*\n"
-    );
-    assert!(!dirs.project().join("airlock.toml").exists());
+    let local_dir = verified_dir(&dirs.local());
+
+    let path = generated.save(&local_dir).unwrap();
+
+    assert_eq!(path, local_dir.join("airlock.toml").unwrap());
+    assert!(std::fs::read_dir(dirs.project()).unwrap().next().is_none());
     assert!(dirs.load().unwrap().has_project_config());
     assert!(generated.save(&local_dir).is_err());
-
-    let boxed = ConfigDirs::new();
-    let sandbox = temp_dir();
-    let generated =
-        GeneratedConfig::new(&boxed.project_dir(), Target::Local, &[], None, None, None);
-    let sandbox_dir = verified_dir(sandbox.path());
-    let path = generated.save(&sandbox_dir).unwrap();
-    assert_eq!(path, sandbox_dir.join("airlock.toml").unwrap());
-    assert!(std::fs::read_dir(boxed.project()).unwrap().next().is_none());
-    let layers = LayeredConfig::load_from(
-        &verified_dir(&boxed.home()),
-        &boxed.project_dir(),
-        &sandbox_dir,
-    )
-    .unwrap();
-    assert!(layers.has_project_config());
 }
 
 /// Test that a wizard config from a template keeps the template config and

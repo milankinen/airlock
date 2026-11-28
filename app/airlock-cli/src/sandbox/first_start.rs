@@ -3,13 +3,10 @@
 //! A sandbox directory with only the lock files and the log is new. When
 //! the first start of such a sandbox fails or the user aborts it before
 //! the sandbox has a disk, the sandbox goes away again: its registry entry
-//! and its directory. Thus the next start sees a new sandbox. When the
-//! start moves files of the user into the sandbox directory, the sandbox
-//! stays. A sandbox with a disk also stays: the next start continues the
-//! installs on it.
+//! and its directory. Thus the next start sees a new sandbox. A sandbox
+//! with a disk stays: the next start continues the installs on it.
 
 use super::lock::{LockKind, SandboxLock};
-use super::migrate::MigrateError;
 use super::registry;
 use crate::db::Db;
 
@@ -27,9 +24,6 @@ const NEW_ENTRIES: [&str; 4] = [
 pub struct FirstStart {
     /// The sandbox is new and has no files of the user.
     new: bool,
-    /// The sandbox files come from a failed import. They are not a disk
-    /// of the user.
-    failed_import: bool,
 }
 
 impl FirstStart {
@@ -40,7 +34,6 @@ impl FirstStart {
     pub fn check(lock: &SandboxLock) -> Self {
         Self {
             new: only_new_entries(lock),
-            failed_import: false,
         }
     }
 
@@ -49,41 +42,17 @@ impl FirstStart {
         self.new
     }
 
-    /// Keep the sandbox also if the start fails: it has files of the user
-    /// now.
-    pub fn keep(&mut self) {
-        self.new = false;
-    }
-
-    /// Keep the sandbox if its directory has other entries than a new
-    /// sandbox now. Use this after a failed step that can have moved files
-    /// of the user into the directory.
-    pub fn keep_if_changed(&mut self, lock: &SandboxLock) {
-        if !only_new_entries(lock) {
-            self.keep();
-        }
-    }
-
-    /// Keep the sandbox after an import of an older project sandbox that
-    /// worked, or that left the only copy of the disk in the sandbox.
-    pub fn after_import(&mut self, result: &Result<(), MigrateError>) {
-        match result {
-            Ok(()) | Err(MigrateError::DiskKept(_)) => self.keep(),
-            Err(_) => self.failed_import = true,
-        }
-    }
-
     /// Remove a new sandbox after a failed first start: first its registry
     /// entry, then its directory. Does nothing for a sandbox that
-    /// is not new, or that has a disk or install records now (except from a
-    /// failed import). A failure goes only to the log.
+    /// is not new, or that has a disk or install records now. A failure goes
+    /// only to the log.
     /// Args:
     ///  - `db`: The airlock database with the registry
     ///  - `lock`: The held locks of the sandbox. Keep them until this
     ///    returns, so that no other start takes the sandbox meanwhile
     ///  - `id`: Registry id of the sandbox
     pub async fn remove(self, db: &Db, lock: &SandboxLock, id: &str) {
-        if !self.new || (!self.failed_import && super::lookup::dir_has_content(lock.dir())) {
+        if !self.new || super::lookup::dir_has_content(lock.dir()) {
             return;
         }
         tracing::info!("first start failed, remove sandbox {id}");

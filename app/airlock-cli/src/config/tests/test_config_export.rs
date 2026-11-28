@@ -22,8 +22,8 @@ fn project_document_has_merged_project_files_without_user_files() {
         ".airlock.toml",
         "[vm]\ncpus = 8\n[env]\nUSER_ONLY = \"user\"\nSHARED = \"user\"\n",
     )
-    .project_file(
-        ".airlock/airlock.toml",
+    .local_file(
+        "airlock.toml",
         r#"
         presets = ["rust"]
 

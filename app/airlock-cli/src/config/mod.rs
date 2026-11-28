@@ -28,10 +28,11 @@ use crate::util::VerifiedPath;
 
 /// Load the config files of the project `project_root`. The user files come
 /// from the home directory of the user, and the local project file from
-/// `local_dir` (see [`crate::sandbox::local_config_dir`]).
+/// `local_dir` (see [`crate::sandbox::local_config_dir`]). A project
+/// without a sandbox has no `local_dir`.
 pub fn load(
     project_root: &VerifiedPath,
-    local_dir: &VerifiedPath,
+    local_dir: Option<&VerifiedPath>,
 ) -> anyhow::Result<LayeredConfig> {
     let home = VerifiedPath::home_dir()?;
     LayeredConfig::load_from(&home, project_root, local_dir)
@@ -377,7 +378,7 @@ impl LayeredConfig {
     pub(crate) fn load_from(
         home: &VerifiedPath,
         project_root: &VerifiedPath,
-        local_dir: &VerifiedPath,
+        local_dir: Option<&VerifiedPath>,
     ) -> anyhow::Result<Self> {
         let files = files::discover_in(home, project_root, local_dir)?;
         Ok(Self::new(

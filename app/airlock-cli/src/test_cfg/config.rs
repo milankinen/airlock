@@ -58,18 +58,19 @@ pub fn resolve_layers_in(
     }))
 }
 
-/// A temporary home directory and project directory with real config
-/// files. It loads and resolves them as the CLI does.
+/// A temporary home directory, project directory and sandbox directory
+/// with real config files. It loads and resolves them as the CLI does.
 pub struct ConfigDirs {
     dir: TempDir,
 }
 
 impl ConfigDirs {
-    /// Make empty home and project directories.
+    /// Make empty home, project and sandbox directories.
     pub fn new() -> Self {
         let dir = temp_dir();
-        std::fs::create_dir(dir.path().join("home")).unwrap();
-        std::fs::create_dir(dir.path().join("project")).unwrap();
+        for name in ["home", "project", "box"] {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+        }
         Self { dir }
     }
 
@@ -94,6 +95,24 @@ impl ConfigDirs {
         self
     }
 
+    /// The sandbox directory, with the local project file.
+    pub fn local(&self) -> PathBuf {
+        self.dir.path().join("box")
+    }
+
+    /// Write `content` to the local project file `name` in the sandbox
+    /// directory.
+    pub fn local_file(&self, name: &str, content: &str) -> &Self {
+        write_file(&self.local().join(name), content);
+        self
+    }
+
+    /// The path of the local project file `name`, as error messages show
+    /// it.
+    pub fn local_origin(&self, name: &str) -> String {
+        self.local().join(name).display().to_string()
+    }
+
     /// Write `content` to `rel` under the project directory.
     pub fn project_file(&self, rel: &str, content: &str) -> &Self {
         write_file(&self.project().join(rel), content);
@@ -112,7 +131,7 @@ impl ConfigDirs {
         LayeredConfig::load_from(
             &verified_dir(&self.home()),
             &project,
-            &project.join(".airlock")?,
+            Some(&verified_dir(&self.local())),
         )
     }
 

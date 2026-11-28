@@ -165,43 +165,8 @@ directory.
 
 ## Sandboxes of older versions
 
-Older airlock versions kept the sandbox in `.airlock/sandbox` in the
-project directory. The sandbox guest can write this directory, so airlock
-no longer uses it. All sandboxes live in the data directory.
-
-When `airlock start` finds `.airlock/sandbox` in a project that has no
-registered sandbox, it asks one question: `Continue` or `Abort`.
-`Continue` moves the sandbox data to the data directory. A registered
-sandbox wins. airlock leaves a stale `.airlock/sandbox` next to it
-untouched.
-
-* With `--yes`, airlock moves the data without a question.
-* Without a terminal and without `--yes`, `airlock start` stops with a
-  hint. Run it in a terminal, or pass `--yes`.
-* If `.airlock` holds other files than `.gitignore`, `airlock.log`,
-  `sandbox` and the local config, airlock refuses the move. Move or
-  remove the files that the message lists.
-
-The move takes only these items:
-
-* the disk (`disk.img`) and its id (`disk.id`)
-* the install records. airlock marks them so that the question "a session
-  ran on this disk" stays on.
-* the CA (`ca.json`)
-
-airlock does not take the other files. This includes `run.json`, logs
-and sockets. airlock removes `.airlock/` after the move.
-
-The image link comes from the image cache. If the cache has the image,
-airlock links it at once. Else the next start compares the old image with
-the configured image. A different image gives the image change question.
-If the old image is unknown, each image counts as a change. Then `--yes`
-stops the start with exit code 2, and the disk stays.
-
-If airlock took a disk, the first start after the move asks the config
-change question. The stored config of the old sandbox is not taken.
-Without a terminal, or with `--yes`, and without
-`--allow-configuration-changes`, the start exits with code 2.
-
-A sandbox in the data directory that an older version made can have no
-stored config. It gets the same question one time.
+Older versions of airlock kept the sandbox in the project directory, in
+`.airlock/sandbox`. airlock does not support this anymore. When
+`airlock start` finds old sandbox data, it asks to delete it and makes a
+new sandbox. The data of the old sandbox disk is lost. With `--yes`,
+airlock deletes the old data without a question.

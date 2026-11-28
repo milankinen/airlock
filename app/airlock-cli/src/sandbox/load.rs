@@ -5,8 +5,6 @@
 //! sandbox gets its CA and records its guest directory at the open. A
 //! read-only load needs no lock and resolves no secrets.
 
-use std::fmt::Display;
-use std::os::unix::fs::MetadataExt;
 use std::time::SystemTime;
 
 use super::env::{EnvError, SandboxEnv};
@@ -16,7 +14,7 @@ use super::meta::{last_run_ago, read_run_meta, write_run_meta};
 use crate::config::config_values::ConfigValues;
 use crate::context::Context;
 use crate::messages;
-use crate::util::{PinnedDir, VerifiedPath};
+use crate::util::VerifiedPath;
 use crate::vault::Vault;
 
 /// Size limit of `ca.json`. Defense in depth: only airlock writes the
@@ -226,44 +224,6 @@ pub fn has_ca(sandbox_dir: &VerifiedPath) -> bool {
         .is_ok_and(|m| m.is_file())
 }
 
-/// Make sure that `.airlock/` exists in `host_cwd` and has a `.gitignore`.
-/// Returns:
-///   Path of the cache dir (`.airlock/`), checked again after the create.
-///   Error if `.airlock` is a symlink or another user owns it.
-pub fn ensure_cache_dir(host_cwd: &VerifiedPath) -> anyhow::Result<VerifiedPath> {
-    // Do not follow symlinks at `.airlock` and `.airlock/.gitignore` (see
-    // `PinnedDir`). A symlinked `.airlock` gives the path check error. For
-    // a foreign-owned `.airlock`, give a clear message, not the raw `EPERM`
-    // of `PinnedDir::open`.
-    let airlock = host_cwd.join(".airlock")?;
-    airlock.to_path()?;
-    if let Ok(meta) = airlock.symlink_metadata()
-        && let Some(problem) = airlock_dir_problem_for(&airlock, meta.uid())
-    {
-        anyhow::bail!(problem);
-    }
-    let cache_dir = PinnedDir::open(host_cwd.to_path()?, ".airlock".as_ref(), true)?;
-    if cache_dir.ino(".gitignore").is_none() {
-        cache_dir.write_atomic(".gitignore", b"*\n", 0o644)?;
-    }
-    Ok(airlock.reverify()?)
-}
-
-/// Message when another user owns `path` (`.airlock`). The raw `EPERM`
-/// error of `PinnedDir::open` is not clear.
-/// Args:
-///  - `path`: The `.airlock` directory
-///  - `owner_uid`: User ID of the owner of `path`
-///
-/// Returns:
-///   `None` if the current user owns `path`.
-pub(super) fn airlock_dir_problem_for(path: impl Display, owner_uid: u32) -> Option<String> {
-    if owner_uid != unsafe { libc::geteuid() } {
-        return Some(messages::project::airlock_dir_foreign_owner(path));
-    }
-    None
-}
-
 /// CA keypair data stored in `ca.json`.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct CaData {
@@ -301,17 +261,6 @@ fn generate_ca(sandbox_dir: &VerifiedPath) -> anyhow::Result<()> {
     crate::vault::atomic_write_in(sandbox_dir, "ca.json", json.as_bytes())?;
 
     Ok(())
-}
-
-/// Check that `bytes` is a valid `ca.json`: a JSON object with a CA cert
-/// and its private key, both PEM data that the TLS interception can use.
-pub(crate) fn is_valid_ca(bytes: &[u8]) -> bool {
-    let Ok(ca) = serde_json::from_slice::<CaData>(bytes) else {
-        return false;
-    };
-    rcgen::KeyPair::from_pem(&ca.key)
-        .and_then(|key| rcgen::Issuer::from_ca_cert_pem(&ca.cert, key))
-        .is_ok()
 }
 
 /// Read the CA cert and key PEM strings from `ca.json`.

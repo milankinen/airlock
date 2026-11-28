@@ -21,7 +21,7 @@ use crate::{cli, messages};
 pub const BOXES_DIR: &str = "boxes";
 
 /// Path of the sandbox of an older airlock version, relative to the
-/// project directory. Only the import uses it.
+/// project directory. Only the re-create of an old sandbox uses it.
 pub const PROJECT_SANDBOX: &str = ".airlock/sandbox";
 
 /// A registered sandbox.
@@ -373,11 +373,11 @@ pub fn dir_has_content(dir: &VerifiedPath) -> bool {
 }
 
 /// Check if the project `host_cwd` has a sandbox of an older version at
-/// `.airlock/sandbox`. Any entry counts, also a symlink: the import
-/// refuses a bad entry with an error.
+/// `.airlock/sandbox`. Only a directory counts. A symlink at `.airlock` or
+/// at `.airlock/sandbox`, or a file there, is not an old sandbox.
 pub fn has_legacy_sandbox(host_cwd: &VerifiedPath) -> bool {
     host_cwd
         .join(PROJECT_SANDBOX)
         .and_then(|p| p.symlink_metadata())
-        .is_ok()
+        .is_ok_and(|m| m.is_dir())
 }

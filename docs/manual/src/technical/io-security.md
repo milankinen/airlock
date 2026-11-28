@@ -1,8 +1,8 @@
 # I/O security
 
 Code in the sandbox can write some host directories: the project
-directory, `.airlock/` and read-write mounts. It can put symlinks, FIFOs
-and hard links there, or swap a directory for a link. A link from one
+directory and read-write mounts. It can put symlinks, FIFOs and hard
+links there, or swap a directory for a link. A link from one
 session must not take effect in a later session.
 
 To protect the host from these links, airlock uses the `VerifiedPath`

@@ -61,20 +61,20 @@ pub(super) async fn run(context: Context, id: Option<&str>, json: bool) -> i32 {
     };
     // Check config errors first, with the config error exit code (same as
     // `start`). The local project config is in the sandbox directory. A
-    // project with no sandbox uses `.airlock` in the project.
+    // project with no sandbox has none.
     let resolved = if project_dir.is_dir() {
-        let local_dir = match &found {
-            None => project_dir.join(".airlock"),
-            Some(found) => found.local_config_dir(),
-        };
-        let local_dir = match local_dir {
+        let local_dir = match found
+            .as_ref()
+            .map(crate::sandbox::Sandbox::local_config_dir)
+            .transpose()
+        {
             Ok(dir) => dir,
             Err(e) => {
                 cli::error!("{e}");
                 return 1;
             }
         };
-        match resolve_config(&context, &project_dir, &local_dir).await {
+        match resolve_config(&context, &project_dir, local_dir.as_ref()).await {
             Ok(resolved) => Some(resolved),
             Err(e) => {
                 cli::error!("{}", messages::cli::config_error(format!("{e:#}")));
@@ -275,11 +275,12 @@ fn grant_line(grant: &store::GrantSummary) -> String {
 ///  - `context`: Process context: the data directory, and the settings and
 ///    home directory for the user packs
 ///  - `project_dir`: Project directory
-///  - `local_dir`: Directory of the local project config
+///  - `local_dir`: Directory of the local project config, `None` for a
+///    project without a sandbox
 async fn resolve_config(
     context: &Context,
     project_dir: &VerifiedPath,
-    local_dir: &VerifiedPath,
+    local_dir: Option<&VerifiedPath>,
 ) -> anyhow::Result<ResolvedConfig> {
     let packs = packs::init(&context.settings.packs, &context.home)?;
     config::load(project_dir, local_dir)?

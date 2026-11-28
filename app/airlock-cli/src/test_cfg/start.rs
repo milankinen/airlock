@@ -197,8 +197,9 @@ pub async fn lock_sandbox(context: &Context, host_cwd: &VerifiedPath) -> Result<
 }
 
 /// Run the location steps of `airlock start` for the project `host_cwd`:
-/// the client takes the locks, and the sandbox process fills a new sandbox.
-/// A failed fill removes a new sandbox, as in the sandbox process.
+/// the client takes the locks, and the sandbox process removes an old
+/// project sandbox. A failed step removes a new sandbox, as in the sandbox
+/// process.
 /// Args:
 ///  - `context`: Process context
 ///  - `host_cwd`: Canonical project directory
@@ -214,8 +215,8 @@ pub async fn locate_sandbox(
     yes: bool,
 ) -> Result<SandboxLock, Exit> {
     let lock = lock_sandbox(context, host_cwd).await?;
-    let mut first = FirstStart::check(&lock);
-    if let Err(e) = location::fill_new_sandbox(context, &lock, &mut first, can_prompt, yes) {
+    let first = FirstStart::check(&lock);
+    if let Err(e) = location::recreate_legacy(&lock, &first, can_prompt, yes) {
         first
             .remove(&context.db, &lock, &super::sandboxes::lock_id(&lock))
             .await;
@@ -389,9 +390,9 @@ impl StartProject {
             // sandbox process removes a new sandbox after a failed start.
             let host_cwd = super::oci::verified_dir(&self.project_dir());
             let lock = lock_sandbox(&self.context, &host_cwd).await?;
-            let mut first = FirstStart::check(&lock);
+            let first = FirstStart::check(&lock);
             let result = self
-                .prepare_locked(&lock, &mut first, config, resolved, options, template)
+                .prepare_locked(&lock, &first, config, resolved, options, template)
                 .await;
             if result.is_err() {
                 let id = super::sandboxes::lock_id(&lock);
@@ -406,13 +407,13 @@ impl StartProject {
     async fn prepare_locked(
         &self,
         lock: &SandboxLock,
-        first: &mut FirstStart,
+        first: &FirstStart,
         config: &LayeredConfig,
         resolved: crate::config::ResolvedConfig,
         options: &SandboxOptions,
         template: Option<crate::templates::Template>,
     ) -> Result<(), Exit> {
-        location::fill_new_sandbox(&self.context, lock, first, options.can_prompt, options.yes)?;
+        location::recreate_legacy(lock, first, options.can_prompt, options.yes)?;
         let sandbox = crate::sandbox::start::ensure::ensure_sandbox(
             &self.context,
             lock,

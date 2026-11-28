@@ -33,10 +33,8 @@ pub(crate) struct DiscoveredFiles {
 /// 5. `<project_root>/airlock.<ext>`
 /// 6. `<project_root>/airlock.local.<ext>`
 ///
-/// If the project root is the home directory, `.airlock/airlock.<ext>` is
-/// not also a user file. The user cannot see or change the local project
-/// file of a sandbox in the data directory. Thus `airlock rm` removes it with
-/// the sandbox.
+/// The user cannot see or change the local project file of a sandbox in
+/// the data directory. Thus `airlock rm` removes it with the sandbox.
 ///
 /// Supported formats: TOML, JSON, YAML. For each slot, the first matching
 /// extension (`toml` → `json` → `yaml` → `yml`) wins.
@@ -44,9 +42,8 @@ pub(crate) struct DiscoveredFiles {
 ///  - `home`: Home directory of the user
 ///  - `project_root`: Project root directory
 ///  - `local_dir`: Directory of the local project file: the sandbox
-///    directory for a sandbox in the data directory, else
-///    `<project_root>/.airlock` (see
-///    [`crate::sandbox::local_config_dir`])
+///    directory (see [`crate::sandbox::local_config_dir`]). `None` for a
+///    project without a sandbox: it has no local project file
 ///
 /// Returns:
 ///   The parsed files, or an error if a file exists but is not readable or
@@ -54,7 +51,7 @@ pub(crate) struct DiscoveredFiles {
 pub(crate) fn discover_in(
     home: &VerifiedPath,
     project_root: &VerifiedPath,
-    local_dir: &VerifiedPath,
+    local_dir: Option<&VerifiedPath>,
 ) -> anyhow::Result<DiscoveredFiles> {
     // The home dir and the project root are trusted bases. They can be
     // below a symlink. The user files and the project files can be links to
@@ -64,31 +61,20 @@ pub(crate) fn discover_in(
     // and never makes it a link, so it must not be a link.
     let home_dir = home;
     let project_dir = project_root;
-    // A local dir in the project comes again from the project root, so no
-    // link is followed below it.
-    let in_project = [
-        local_dir.given().strip_prefix(project_dir.given()).ok(),
-        local_dir
-            .to_entry_path()?
-            .strip_prefix(project_dir.to_entry_path()?)
-            .ok(),
-    ];
-    let local = match in_project.into_iter().flatten().next() {
-        Some(rel) if rel.as_os_str().is_empty() => project_dir.clone(),
-        Some(rel) => project_dir.join(rel)?,
-        None => sandbox_local_dir(local_dir, project_dir)?,
-    };
-    let home_is_project = home_dir == project_dir;
 
     let mut user = Vec::new();
-    if !home_is_project {
-        user.extend(load_first(home_dir, ".airlock/airlock", Links::Any)?);
-    }
-    for stem in [".airlock/config", ".airlock"] {
+    for stem in [".airlock/airlock", ".airlock/config", ".airlock"] {
         user.extend(load_first(home_dir, stem, Links::Any)?);
     }
 
-    let local = load_first(&local, "airlock", Links::None)?;
+    let local = match local_dir {
+        Some(dir) => load_first(
+            &sandbox_local_dir(dir, project_dir)?,
+            "airlock",
+            Links::None,
+        )?,
+        None => None,
+    };
 
     let mut project = Vec::new();
     for stem in ["airlock", "airlock.local"] {
@@ -127,20 +113,6 @@ pub(crate) fn sandbox_local_dir(
         ));
     }
     Ok(dir)
-}
-
-/// Get the names of the local project files (`airlock.<ext>`) in `dir`, in
-/// the order of [`EXTENSIONS`]. Only the first one is in use.
-pub(crate) fn local_config_names(dir: &VerifiedPath) -> Vec<String> {
-    EXTENSIONS
-        .iter()
-        .map(|ext| format!("airlock.{ext}"))
-        .filter(|name| {
-            dir.join(name)
-                .and_then(|path| path.symlink_metadata())
-                .is_ok_and(|m| m.is_file())
-        })
-        .collect()
 }
 
 /// What a config file can be if it is a symlink.
@@ -235,15 +207,17 @@ mod tests {
     ///   1. Link `~/.airlock/airlock.toml` to a dotfile
     ///   2. Link the project `airlock.toml` and `airlock.local.toml` to host
     ///      files outside the project and check that all files load
-    ///   3. Link `.airlock/airlock.toml` and check that the load fails and
-    ///      names the file
+    ///   3. Link the local project file in the sandbox directory and check
+    ///      that the load fails and names the file
     #[test]
     fn config_links_are_followed_except_local_file() {
         let tmp = temp_dir();
         let home = tmp.path().join("home");
         let project = tmp.path().join("project");
         std::fs::create_dir_all(home.join(".airlock")).unwrap();
-        std::fs::create_dir_all(project.join(".airlock")).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        let local = tmp.path().join("box");
+        std::fs::create_dir_all(&local).unwrap();
         let dotfiles = tmp.path().join("dotfiles");
         std::fs::create_dir_all(&dotfiles).unwrap();
         for (name, text) in [
@@ -264,10 +238,9 @@ mod tests {
             project.join("airlock.local.toml"),
         )
         .unwrap();
-        let local = project.join(".airlock");
         let (home_dir, project_dir) = (verified(&home), verified(&project));
-        let local_dir = project_dir.join(".airlock").unwrap();
-        let discover = || discover_in(&home_dir, &project_dir, &local_dir);
+        let local_dir = verified(&local);
+        let discover = || discover_in(&home_dir, &project_dir, Some(&local_dir));
 
         let files = discover().unwrap();
         assert_eq!(files.user.len(), 1);

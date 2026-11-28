@@ -33,8 +33,7 @@ pub struct Prepared {
 /// Args:
 ///  - `context`: Process context
 ///  - `lock`: The held sandbox locks
-///  - `first`: The first start state of the sandbox. A move of user files
-///    keeps the sandbox
+///  - `first`: The first start state of the sandbox
 ///  - `args`: The start arguments
 ///  - `log_level`: Log level for the install boot (`--log-level`)
 ///  - `vmm`: The VM backend of the install boot
@@ -44,7 +43,7 @@ pub struct Prepared {
 pub async fn prepare(
     context: Context,
     lock: &SandboxLock,
-    first: &mut FirstStart,
+    first: &FirstStart,
     args: &StartArgs,
     log_level: LogLevel,
     vmm: &'static dyn VmmBackend,
@@ -64,25 +63,18 @@ pub async fn prepare(
     };
     let host_cwd = lock.host_cwd();
     let packs = packs::init(&context.settings.packs, &context.home).map_err(Exit::config)?;
-    // A new sandbox gets the local project config from `.airlock` only after
-    // the config resolve. Thus a config error or an abort leaves `.airlock`
-    // as it is. Until then, the config loads from `.airlock`. A sandbox of
-    // an older version in the project counts as a sandbox.
+    // A sandbox of an older version in the project goes first. Then the
+    // start goes on as for a new project.
+    location::recreate_legacy(lock, first, options.can_prompt, options.yes)?;
     let sandbox_config_dir =
         sandbox::lookup::local_config_dir(lock.dir()).map_err(anyhow::Error::from)?;
-    let load_dir = if first.is_new() {
-        host_cwd.join(".airlock").map_err(anyhow::Error::from)?
-    } else {
-        sandbox_config_dir.clone()
-    };
-    let has_sandbox = sandbox::lookup::has_legacy_sandbox(host_cwd)
-        || sandbox::lookup::dir_has_content(lock.dir());
+    let has_sandbox = sandbox::lookup::dir_has_content(lock.dir());
     // A project without config gets the setup wizard. The generated file is
     // saved after the sandbox is stored.
     let config = Box::pin(wizard::load_or_generate_config(
         host_cwd,
         &context.data,
-        &load_dir,
+        &sandbox_config_dir,
         has_sandbox,
         &packs,
         &context.vault,
@@ -115,7 +107,6 @@ pub async fn prepare(
         .map(|name| templates::find(&context.data, name))
         .transpose()
         .map_err(|e| Exit::error(1, e))?;
-    location::fill_new_sandbox(&context, lock, first, options.can_prompt, options.yes)?;
     // The sandbox step can select the config of the last run.
     let ensured = Box::pin(ensure::ensure_sandbox(
         &context,

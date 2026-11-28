@@ -119,7 +119,7 @@ pub async fn load_or_generate_config(
     vault: &Vault,
     templates: &[Template],
 ) -> Result<LayeredConfig, Exit> {
-    let config = config::load(host_cwd, local_dir).map_err(Exit::config)?;
+    let config = config::load(host_cwd, Some(local_dir)).map_err(Exit::config)?;
     if config.has_project_config() {
         return Ok(config);
     }
@@ -154,8 +154,7 @@ pub async fn load_or_generate_config(
 ///  * The args of each selected pack
 ///  * The clipboard capabilities (copy, paste)
 ///  * The config: `Create airlock.toml` (off at first). On: a shareable
-///    config (`airlock.toml`). Off: a local config, in the sandbox directory
-///    or in `.airlock/`.
+///    config (`airlock.toml`). Off: a local config, in the sandbox directory.
 ///  * The start bar: `start` or `abort`
 ///
 /// The user files do not select packs, because `[packs]` belongs in the

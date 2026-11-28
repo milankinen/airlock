@@ -147,7 +147,7 @@ fn project_pack_path_with_dotdot_or_link_is_refused() {
 /// file cannot. A user file applies to all projects and cannot have
 /// `[packs]`.
 ///   1. Name the pack in `~/.airlock/airlock.toml` and check the error
-///   2. Name the pack in `.airlock/airlock.toml` and check that it resolves
+///   2. Name the pack in the local project file and check that it resolves
 #[test]
 fn project_pack_in_local_file_resolves_and_in_user_file_is_refused() {
     let dirs = project_with_setup_pack();
@@ -160,7 +160,7 @@ fn project_pack_in_local_file_resolves_and_in_user_file_is_refused() {
     );
 
     std::fs::remove_file(dirs.home().join(".airlock/airlock.toml")).unwrap();
-    dirs.project_file(".airlock/airlock.toml", toml);
+    dirs.local_file("airlock.toml", toml);
     let resolved = dirs.resolve().unwrap();
     assert_eq!(resolved.packs[0].metadata().id, "./packs/setup");
 }

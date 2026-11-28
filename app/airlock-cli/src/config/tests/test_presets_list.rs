@@ -43,11 +43,22 @@ const NAMES_NO_DOCKER: [&str; 11] = [
     "suse",
 ];
 
+/// Place of a config file of a golden case.
+#[derive(Clone, Copy)]
+enum Place {
+    /// The home directory: a user file.
+    Home,
+    /// The sandbox directory: the local project file.
+    Local,
+    /// The project directory.
+    Project,
+}
+
 /// One golden case: a name and config files, each as
-/// `(in home, relative path, text)`.
+/// `(place, relative path, text)`.
 struct Case {
     name: String,
-    files: Vec<(bool, String, String)>,
+    files: Vec<(Place, String, String)>,
 }
 
 impl Case {
@@ -59,41 +70,45 @@ impl Case {
         }
     }
 
-    /// Add a JSON file, in the home if `home` is true, else in the project.
-    fn json_file(mut self, home: bool, rel: &str, value: &Value) -> Self {
-        self.files
-            .push((home, rel.to_string(), serde_json::to_string(value).unwrap()));
+    /// Add a JSON file at `rel` in `place`.
+    fn json_file(mut self, place: Place, rel: &str, value: &Value) -> Self {
+        self.files.push((
+            place,
+            rel.to_string(),
+            serde_json::to_string(value).unwrap(),
+        ));
         self
     }
 
     /// Add the user file `~/.airlock/config.json`.
     fn user(self, value: &Value) -> Self {
-        self.json_file(true, ".airlock/config.json", value)
+        self.json_file(Place::Home, ".airlock/config.json", value)
     }
 
     /// Add the user file at `rel` in the home.
     fn user_at(self, rel: &str, value: &Value) -> Self {
-        self.json_file(true, rel, value)
+        self.json_file(Place::Home, rel, value)
     }
 
-    /// Add the local file `.airlock/airlock.json`.
+    /// Add the local project file `airlock.json`.
     fn local(self, value: &Value) -> Self {
-        self.json_file(false, ".airlock/airlock.json", value)
+        self.json_file(Place::Local, "airlock.json", value)
     }
 
     /// Add the project file `airlock.json`.
     fn project(self, value: &Value) -> Self {
-        self.json_file(false, "airlock.json", value)
+        self.json_file(Place::Project, "airlock.json", value)
     }
 
     /// Add the project-local file `airlock.local.json`.
     fn project_local(self, value: &Value) -> Self {
-        self.json_file(false, "airlock.local.json", value)
+        self.json_file(Place::Project, "airlock.local.json", value)
     }
 
     /// Add the project file `rel` with `text`.
     fn file(mut self, rel: &str, text: &str) -> Self {
-        self.files.push((false, rel.to_string(), text.to_string()));
+        self.files
+            .push((Place::Project, rel.to_string(), text.to_string()));
         self
     }
 
@@ -106,12 +121,12 @@ impl Case {
             ".airlock/airlock.json",
             r#"{"vm": {"cpus": 2, "memory": "2 GB"}}"#,
         );
-        for (home, rel, text) in &self.files {
-            if *home {
-                dirs.user_file(rel, text);
-            } else {
-                dirs.project_file(rel, text);
-            }
+        for (place, rel, text) in &self.files {
+            match place {
+                Place::Home => dirs.user_file(rel, text),
+                Place::Local => dirs.local_file(rel, text),
+                Place::Project => dirs.project_file(rel, text),
+            };
         }
         match dirs.resolve() {
             Ok(resolved) => json!({ "config": serde_json::to_value(&resolved.values).unwrap() }),

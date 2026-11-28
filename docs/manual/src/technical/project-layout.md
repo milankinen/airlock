@@ -106,74 +106,18 @@ read them at the same time without a wait.
 
 The local project config (`airlock.<ext>`) is the file that the setup
 wizard writes when `Create airlock.toml` is off. `airlock start` saves it
-in the sandbox directory. Thus it is never in the repository. An older
-version, or the user, can leave it in `<project>/.airlock/`. The first
-start moves it to the sandbox directory and removes `.airlock/`. If
-`.airlock/` also holds other files, the start stops with exit code 1 and
-changes nothing:
-
-```
-<project>/
-  airlock.toml                   # project config (tracked by VCS)
-  .airlock/                      # only from an older version or the user
-    airlock.toml                 # local project config (optional)
-```
+in the sandbox directory. Thus it is never in the repository.
 
 `airlock rm` uses only the registry. It removes the registry entry, the
-sandbox directory and the local project config. It does not touch
-`<project>/.airlock/`. If a stale `.airlock/sandbox` exists, the next
-`airlock start` offers to import it. If the project has no sandbox, it
-prints "No sandbox to remove" and exits with 0. A sandbox that runs or
-boots fails with exit code 1.
+sandbox directory and the local project config. If the project has no
+sandbox, it prints "No sandbox to remove" and exits with 0. A sandbox
+that runs or boots fails with exit code 1.
 
-### Import of an old sandbox
+### Sandboxes of older versions
 
-Older versions kept the sandbox in `<project>/.airlock/sandbox/`. The
-guest can write that directory, so airlock does not trust its content.
-A registered sandbox wins, and airlock then ignores `.airlock/sandbox`.
-A symlinked `.airlock` gets no import offer, and `start` makes a new
-sandbox. The import follows these rules:
-
-* airlock checks in this order:
-  1. It refuses a non-directory or a symlink at `.airlock/sandbox`.
-  2. It refuses when `.airlock` holds names other than `.gitignore`,
-     `airlock.log`, `sandbox` and `airlock.<ext>`. It exits with 1 and
-     changes nothing.
-  3. It pins the directory without a link follow and checks the owner.
-  4. It checks `lock`, the lock file of older versions. The import
-     goes on only if `lock` is missing. A held lock means that an older
-     airlock process is using the sandbox. A symlink or FIFO at `lock` is
-     refused.
-* airlock takes only these names: `disk.id`, `disk.img`, `installs.json`,
-  `ca.json` and the image digest from `image`. It does not take any other
-  entry.
-* airlock opens each entry without a link follow. The entry must be a
-  regular file with one link, owned by the user. It skips other entries.
-  `image` is the exception. It needs no one-link check, because airlock
-  reads only a `sha256:<64 hex>` digest from it.
-* airlock takes `disk.img` only with a valid `disk.id` (32 hex characters).
-  airlock renames the file, or on another file system it makes a sparse
-  copy.
-* airlock takes `installs.json` and `ca.json` only with the disk. They must
-  parse.
-* airlock sets `ran_session` to true in the install records. All records
-  stay. Records that are not `installed` or `kept` become `failed`.
-* airlock does not take `run.json` and the `image` file. When the image
-  is in the cache, airlock links it at once. When airlock took the disk,
-  it also writes the marker `image.imported` with the old digest, or
-  empty if the digest is unknown. The next start uses the marker as the
-  stored digest:
-  * A different digest gives the image change question.
-  * An empty marker counts as a change for all images. With a disk,
-    `--yes` does not re-create the sandbox. The start stops with exit
-    code 2 and the disk stays.
-  * airlock removes the marker after the next image step that succeeds.
-* After an error, airlock removes the new sandbox directory and puts back
-  the moved files. The old directory stays. If the disk cannot go back,
-  airlock keeps the new sandbox and its registry entry, and the error
-  names the disk path.
-* After a successful import, airlock moves the local project config and
-  removes all of `.airlock/`. A failed remove is only a warning.
+Older versions of airlock kept the sandbox in the project directory, in
+`.airlock/sandbox/`. airlock does not support this anymore. When
+`airlock start` finds old sandbox data, it asks to delete it.
 
 ## CA keypair
 

@@ -45,8 +45,8 @@ fn user_local_and_project_files_merge_in_precedence_order() {
         ".airlock.yaml",
         "vm:\n  memory:\nenv:\n  A: home\n  B: home\n",
     )
-    .project_file(
-        ".airlock/airlock.yml",
+    .local_file(
+        "airlock.yml",
         "vm:\n  cpus: 2\nenv:\n  C: local\n  D: local\n\
          network:\n  rules:\n    api:\n      allow: [local.example.com]\n",
     )
@@ -121,10 +121,7 @@ fn project_pack_overrides_user_files_and_its_own_file_overrides_pack() {
         "[vm.image]\nname = \"user:1\"\nresolution = \"docker\"\n\
          insecure = true\npull-policy = \"if-changed\"\n",
     )
-    .project_file(
-        ".airlock/airlock.toml",
-        "[packs]\nalpine = { version = 1 }\n",
-    );
+    .local_file("airlock.toml", "[packs]\nalpine = { version = 1 }\n");
     // The pack image comes from Docker Hub. A user table must not send it
     // to a local image store or over plain HTTP.
     let image = dirs.values().vm.image;
@@ -133,8 +130,8 @@ fn project_pack_overrides_user_files_and_its_own_file_overrides_pack() {
     assert!(!image.insecure);
     assert_eq!(image.pull_policy, PullPolicy::IfNotPresent);
 
-    dirs.project_file(
-        ".airlock/airlock.toml",
+    dirs.local_file(
+        "airlock.toml",
         "[packs]\nalpine = { version = 1 }\n[vm]\nimage = \"local:1\"\n",
     );
     assert_eq!(dirs.values().vm.image.name, "local:1");
@@ -154,8 +151,8 @@ fn presets_list_applies_below_every_file() {
     let dirs = ConfigDirs::new();
     dirs.user_file(".airlock.toml", "[env]\nIS_SANDBOX = \"0\"\n")
         .project_file("airlock.toml", "presets = [\"claude-code\"]\n")
-        .project_file(
-            ".airlock/airlock.toml",
+        .local_file(
+            "airlock.toml",
             "[env]\nCLAUDE_CODE_OAUTH_TOKEN = \"${OTHER_TOKEN}\"\n",
         );
     let config = dirs.values();
@@ -166,10 +163,10 @@ fn presets_list_applies_below_every_file() {
     assert!(token.mask);
 }
 
-/// Test that only config files make a project config. Other files in
-/// `.airlock` and user files do not.
+/// Test that only config files make a project config. Other files in the
+/// sandbox directory and user files do not.
 ///   1. Check that an empty project has no project config
-///   2. Add a `.gitignore` in `.airlock` and a user config file
+///   2. Add a `.gitignore` in the sandbox directory and a user config file
 ///   3. Check that there is still no project config, and the user value
 ///      applies
 #[test]
@@ -177,46 +174,23 @@ fn project_without_config_files_has_no_project_config() {
     let dirs = ConfigDirs::new();
     assert!(!dirs.load().unwrap().has_project_config());
 
-    dirs.project_file(".airlock/.gitignore", "*\n")
+    dirs.local_file(".gitignore", "*\n")
         .user_file(".airlock/config.toml", "[vm]\ncpus = 3\n");
     let layers = dirs.load().unwrap();
     assert!(!layers.has_project_config());
     assert_eq!(dirs.values().vm.cpus, 3);
 }
 
-/// Test that the local file `.airlock/airlock.yaml` alone is a project config.
+/// Test that the local project file `airlock.yaml` alone is a project
+/// config.
 ///   1. Write only the local file
 ///   2. Check that the project has a project config and its value applies
 #[test]
 fn local_project_file_alone_is_project_config() {
     let dirs = ConfigDirs::new();
-    dirs.project_file(".airlock/airlock.yaml", "vm:\n  cpus: 5\n");
+    dirs.local_file("airlock.yaml", "vm:\n  cpus: 5\n");
     assert!(dirs.load().unwrap().has_project_config());
     assert_eq!(dirs.values().vm.cpus, 5);
-}
-
-/// Test that in the home directory, the load reads `.airlock/airlock.toml`
-/// only as a project file. As a user file, its `[packs]` table is an error.
-///   1. Write a local file with a pack, and use the project as the home
-///   2. Load the layers and check that there is a project config
-///   3. Resolve and check that the pack applies
-#[test]
-fn project_in_home_directory_reads_local_file_as_project_file_only() {
-    let dirs = ConfigDirs::new();
-    dirs.project_file(
-        ".airlock/airlock.toml",
-        "[packs]\npython = { version = 1 }\n",
-    );
-    let project = dirs.project_dir();
-    let layers = crate::config::LayeredConfig::load_from(
-        &project,
-        &project,
-        &project.join(".airlock").unwrap(),
-    )
-    .unwrap();
-    assert!(layers.has_project_config());
-    let resolved = resolve_layers(&layers, ConfigOverrides::default()).unwrap();
-    assert_eq!(resolved.packs.len(), 1);
 }
 
 /// Test that a `[packs]` table in a user file is an error that names the

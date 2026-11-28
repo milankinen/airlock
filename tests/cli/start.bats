@@ -173,13 +173,13 @@ python = { version = $version }"
 
 # Test that packs on a new sandbox need no question, so start continues
 # without a terminal. The CLI tests have no VM, so the run stops at the
-# image pull. The VM tests check the install. The new sandbox goes to the
-# data directory, not to the project.
+# image pull. The VM tests check the install. A failed first start
+# removes its new sandbox.
 #   1. Write a config with a pack and make no disk
 #   2. Run start
 #   3. Check that there is no question and that the sandbox prepare starts
 #   4. Check that the project has no .airlock directory and that
-#      `sandboxes list` has the project
+#      `sandboxes list` is empty
 @test "start with packs and no sandbox disk asks no question without terminal" {
     write_config "$BAD_IMAGE
 
@@ -192,61 +192,43 @@ python = { version = 1 }"
     [[ ! -e .airlock ]]
     run_airlock sandboxes list
     assert_success
-    assert_output_contains "$PWD"
+    assert_output_contains "No sandboxes in"
 }
 
-# Test that --yes imports a sandbox from the project directory into the
-# data directory, before the image pull. The imported sandbox has no stored
-# config, so start stops at the config check until
-# --allow-configuration-changes is set. The import takes only the known
-# files and drops run.json and the image reference.
-#   1. Make a legacy sandbox with install records, a stale run.json and an
-#      image reference, and write a config
-#   2. Run start with --yes and check exit code 2, the move message and the
-#      config question
-#   3. Check that .airlock/sandbox is gone and that `sandboxes list` has the
-#      project
-#   4. Check that the sandbox directory has the disk and its records but
-#      not run.json or image
-#   5. Run start with --yes and --allow-configuration-changes and check that
-#      the sandbox prepare starts
-@test "start with --yes imports project sandbox into data directory" {
+# Test that --yes re-creates a sandbox that an older version kept in the
+# project directory. The old sandbox is not supported anymore. The start
+# removes .airlock and goes on with a new sandbox in the data directory.
+#   1. Make a legacy sandbox with install records and an unknown file, and
+#      write a config
+#   2. Run start with --yes and check the error, the remove message and
+#      that the image step runs
+#   3. Check that .airlock is gone
+@test "start with --yes re-creates old project sandbox" {
     make_legacy_sandbox
-    printf '{"last_run_config": null}\n' >.airlock/sandbox/run.json
-    echo 'alpine:3' >.airlock/sandbox/image
+    printf '{"version": 1}\n' >.airlock/sandbox/installs.json
+    touch .airlock/unknown
     write_config "$BAD_IMAGE"
     run_airlock start --yes
-    assert_failure 2
-    assert_output_contains "Sandbox moved to"
-    assert_output_contains "sandbox config changed"
-    [[ ! -e .airlock/sandbox ]]
-    run_airlock sandboxes list
-    assert_success
-    assert_output_contains "$PWD"
-    run_airlock sandboxes info --json
-    local box
-    box="$(sed -n 's/^ *"dir": "\(.*\)",$/\1/p' <<<"$output")"
-    [[ -f "$box/disk.img" && -f "$box/disk.id" ]]
-    [[ ! -e "$box/run.json" && ! -e "$box/image" ]]
-
-    run_airlock start --yes --allow-configuration-changes
     assert_failure
-    assert_output_not_contains "config changed"
+    assert_output_contains "sandbox in .airlock/sandbox is from an older airlock version and is not supported anymore"
+    assert_output_contains "Old sandbox removed"
     assert_output_contains "Preparing sandbox"
+    [[ ! -e .airlock ]]
 }
 
-# Test that without a terminal and without --yes, start refuses to import a
+# Test that without a terminal and without --yes, start refuses to remove a
 # sandbox from the project directory, and changes nothing.
 #   1. Make a legacy sandbox and write a config
 #   2. Run start
 #   3. Check exit code 1 and the hint
 #   4. Check that the old sandbox stays and that `sandboxes list` is empty
-@test "start without terminal refuses to import project sandbox" {
+@test "start without terminal refuses to re-create old project sandbox" {
     make_legacy_sandbox
     write_config "$BAD_IMAGE"
     run_airlock start
     assert_failure 1
-    assert_output_contains "old sandbox in .airlock/sandbox, run \`airlock start\` in a terminal, or with --yes, to move it"
+    assert_output_contains "not supported anymore"
+    assert_output_contains "run \`airlock start\` in a terminal, or with --yes, to remove .airlock and re-create the sandbox"
     [[ -e .airlock/sandbox/disk.img && -e .airlock/sandbox/disk.id ]]
     run_airlock sandboxes list
     assert_output_contains "No sandboxes in"

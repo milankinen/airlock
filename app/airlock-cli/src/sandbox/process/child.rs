@@ -125,7 +125,7 @@ pub async fn run(init_fd: RawFd, context: Context) -> i32 {
     };
     // Check before the log file exists. Only `airlock start` fills and
     // removes a new sandbox.
-    let mut first = match init.mode {
+    let first = match init.mode {
         Mode::Start { .. } => FirstStart::check(&lock),
         Mode::Exec | Mode::Acp => FirstStart::default(),
     };
@@ -158,7 +158,7 @@ pub async fn run(init_fd: RawFd, context: Context) -> i32 {
 
     let db = context.db.clone();
     let result = Box::pin(serve(
-        &init, &target, &lock, &mut first, context, handshake, rpc, vmm,
+        &init, &target, &lock, &first, context, handshake, rpc, vmm,
     ))
     .await;
     let code = match result {
@@ -403,7 +403,7 @@ async fn serve(
     init: &Init,
     target: &Target,
     lock: &SandboxLock,
-    first: &mut FirstStart,
+    first: &FirstStart,
     context: Context,
     handshake: Handshake,
     rpc: std::os::unix::net::UnixStream,

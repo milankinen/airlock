@@ -64,12 +64,12 @@ async fn document(
     if resolved {
         return resolved_document(context, &project_dir, found.as_ref()).await;
     }
-    // A project without a sandbox keeps its local config in `.airlock`.
-    let local_dir = match &found {
-        Some(found) => found.local_config_dir()?,
-        None => project_dir.join(".airlock")?,
-    };
-    let document = config::load(&project_dir, &local_dir)?.project_document();
+    // A project without a sandbox has no local config.
+    let local_dir = found
+        .as_ref()
+        .map(crate::sandbox::Sandbox::local_config_dir)
+        .transpose()?;
+    let document = config::load(&project_dir, local_dir.as_ref())?.project_document();
     // No config is not an error. The output stays a valid empty document,
     // thus a script that saves it gets an empty config.
     Ok(document.unwrap_or_else(|| {

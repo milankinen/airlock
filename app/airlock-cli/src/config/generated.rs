@@ -8,7 +8,6 @@
 use std::io::Write;
 
 use crate::packs::ArgValue;
-use crate::sandbox;
 use crate::templates::Template;
 use crate::util::VerifiedPath;
 
@@ -17,22 +16,13 @@ use crate::util::VerifiedPath;
 pub enum Target {
     /// `airlock.toml`, next to the project files (under version control).
     Project,
-    /// `airlock.toml` in the local config directory: the sandbox directory,
-    /// or `.airlock/` (git ignores it) for a project with no sandbox yet.
+    /// `airlock.toml` in the local config directory: the sandbox directory.
     /// See [`crate::sandbox::local_config_dir`].
     Local,
 }
 
-impl Target {
-    /// Path of the target file, relative to the project directory. For
-    /// [`Target::Local`], this is the place in `.airlock/`.
-    pub fn file(self) -> &'static str {
-        match self {
-            Target::Project => "airlock.toml",
-            Target::Local => ".airlock/airlock.toml",
-        }
-    }
-}
+/// Name of the new config file, in the project or in the sandbox directory.
+const FILE: &str = "airlock.toml";
 
 /// Host clipboard access of the sandbox (`[clipboard]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,9 +48,7 @@ pub struct NewEntry<'a> {
 pub struct GeneratedConfig {
     /// Location of the file.
     pub target: Target,
-    /// Project directory. The `target` file is in it. For
-    /// [`Target::Local`], [`Self::save`] can write the file to the sandbox
-    /// directory instead.
+    /// Project directory. The [`Target::Project`] file is in it.
     pub project: VerifiedPath,
     /// TOML content of the file:
     ///  * the template config, if a template is given
@@ -102,21 +90,17 @@ impl GeneratedConfig {
         }
     }
 
-    /// Get the path of the `target` file in the project, for messages.
+    /// Get the path of the [`Target::Project`] file, for messages.
     pub fn path(&self) -> String {
-        self.project
-            .given()
-            .join(self.target.file())
-            .display()
-            .to_string()
+        self.project.given().join(FILE).display().to_string()
     }
 
     /// Write the file as a new file. If a file appeared in the meantime,
     /// this is an error and the file is not overwritten.
     /// Args:
-    ///  - `local_dir`: Local config directory of the project (see
-    ///    [`crate::sandbox::local_config_dir`]). The local file goes
-    ///    there. For `.airlock/`, `.airlock/.gitignore` is created first.
+    ///  - `local_dir`: Local config directory of the sandbox (see
+    ///    [`crate::sandbox::local_config_dir`]). The [`Target::Local`] file
+    ///    goes there.
     ///
     /// Returns:
     ///   The written file.
@@ -124,20 +108,9 @@ impl GeneratedConfig {
         // The project dir is a trusted base, but the guest can write in it.
         // Thus no link is followed below it.
         let file = match self.target {
-            Target::Project => self.project.join(Target::Project.file())?,
+            Target::Project => self.project.join(FILE)?,
             Target::Local => {
-                let in_project = local_dir.parent().as_ref() == Some(&self.project)
-                    && local_dir.file_name().is_some_and(|name| name == ".airlock");
-                if in_project {
-                    sandbox::ensure_cache_dir(&self.project)?;
-                    // Join after the create, so that the path has the
-                    // identity of the new `.airlock`.
-                    self.project.join(Target::Local.file())?
-                } else {
-                    // A sandbox in the data directory.
-                    crate::config::files::sandbox_local_dir(local_dir, &self.project)?
-                        .join("airlock.toml")?
-                }
+                crate::config::files::sandbox_local_dir(local_dir, &self.project)?.join(FILE)?
             }
         };
         create_new(&file, &self.toml).map_err(|e| match e.kind() {

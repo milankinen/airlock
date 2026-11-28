@@ -83,8 +83,8 @@ fn pack_entries_apply_in_pack_order_below_their_file() {
 #[test]
 fn pack_entries_merge_version_args_and_enabled_across_files() {
     let dirs = ConfigDirs::new();
-    dirs.project_file(
-        ".airlock/airlock.toml",
+    dirs.local_file(
+        "airlock.toml",
         r#"
         [packs]
         sample = { version = 1, args = { mode = "slow" } }
@@ -147,26 +147,26 @@ fn missing_version_names_every_contributing_file() {
     );
 
     let dirs = ConfigDirs::new();
-    dirs.project_file(".airlock/airlock.toml", "[packs]\nnodejs = {}\n")
+    dirs.local_file("airlock.toml", "[packs]\nnodejs = {}\n")
         .project_file("airlock.local.toml", "[packs]\nnodejs = {}\n");
     let err = dirs.error();
     assert!(
         err.contains(&format!(
             "(set in: {}, {})",
-            dirs.project_origin(".airlock/airlock.toml"),
+            dirs.local_origin("airlock.toml"),
             dirs.project_origin("airlock.local.toml")
         )),
         "{err}"
     );
 
     let dirs = ConfigDirs::new();
-    dirs.project_file(".airlock/airlock.toml", "[packs]\ncodex = {}\n")
+    dirs.local_file("airlock.toml", "[packs]\ncodex = {}\n")
         .project_file("airlock.toml", "presets = [\"openai-codex\"]\n");
     let err = dirs.error();
     assert!(
         err.contains(&format!(
             "* `packs.codex` needs `version` (set in: {}): 2 or 1",
-            dirs.project_origin(".airlock/airlock.toml")
+            dirs.local_origin("airlock.toml")
         )),
         "{err}"
     );
@@ -256,14 +256,11 @@ fn pack_config_failure_is_error_with_pack_hint() {
 #[test]
 fn arg_value_is_checked_in_file_that_sets_it() {
     let dirs = ConfigDirs::new();
-    dirs.project_file(
-        ".airlock/airlock.toml",
-        "[packs]\nsample = { version = 1 }\n",
-    )
-    .project_file(
-        "airlock.toml",
-        "[packs]\nsample = { args = { mode = [\"fast\"] } }\n",
-    );
+    dirs.local_file("airlock.toml", "[packs]\nsample = { version = 1 }\n")
+        .project_file(
+            "airlock.toml",
+            "[packs]\nsample = { args = { mode = [\"fast\"] } }\n",
+        );
     let err = dirs.error();
     assert!(
         err.contains(&format!(

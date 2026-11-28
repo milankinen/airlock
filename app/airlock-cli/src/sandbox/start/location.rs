@@ -1,9 +1,8 @@
 //! The sandbox location step of `airlock start`.
 //!
-//! Finds or registers the sandbox of the project, with no questions. Then
-//! fills a new sandbox: a sandbox that an older version kept in the project
-//! moves into it after a question, or the local project config moves into
-//! it.
+//! Finds or registers the sandbox of the project, with no questions. A
+//! sandbox that an older version kept in the project is not supported. A
+//! new sandbox replaces it after a question.
 
 use super::Exit;
 use crate::cli::prompt::PromptError;
@@ -11,7 +10,6 @@ use crate::cli::prompt::choose::{Choice, Choose};
 use crate::context::Context;
 use crate::sandbox::first_start::FirstStart;
 use crate::sandbox::lock::SandboxLock;
-use crate::sandbox::migrate::{self, MigrateError};
 use crate::sandbox::{self, Sandbox, registry};
 use crate::util::VerifiedPath;
 use crate::{cli, messages};
@@ -29,9 +27,6 @@ pub async fn find_or_register(context: &Context, host_cwd: &VerifiedPath) -> Res
     let id = if let Some(found) = candidates.into_iter().next() {
         found.id
     } else {
-        // A local project config in `.airlock` goes with the new sandbox.
-        // Check before anything is made.
-        sandbox::migrate::check_local_config(host_cwd).map_err(|e| Exit::error(1, e))?;
         let boxes = &context.data.sandboxes;
         registry::find_or_register(&context.db, boxes, host_cwd).await?
     };
@@ -58,73 +53,54 @@ pub async fn check_registered(context: &Context, sandbox: &Sandbox) -> anyhow::R
     Ok(())
 }
 
-/// Fill the new sandbox that `lock` holds. A sandbox of an older version in
-/// the project directory moves into it after a question. Else the local
-/// project config in `.airlock` moves into it. A sandbox that is not new
-/// stays as it is, also with a stale `.airlock` next to it.
+/// Remove the sandbox of an older version in the project of `lock` after
+/// a question, so that the new sandbox replaces it. Removes all of the
+/// `.airlock` directory of the project. Does nothing for a sandbox that is
+/// not new, or a project without an old sandbox.
 /// Args:
-///  - `context`: Process context, for the image cache
 ///  - `lock`: The held sandbox locks
-///  - `first`: The first start state of the sandbox. A move of user files
-///    keeps the sandbox
+///  - `first`: The first start state of the sandbox
 ///  - `can_prompt`: A terminal is available for questions
-///  - `yes`: `--yes`: move an old project sandbox without a question
+///  - `yes`: `--yes`: remove without a question
 ///
 /// Returns:
 ///   `Ok`, or the exit for an error or an aborted question.
-pub fn fill_new_sandbox(
-    context: &Context,
+pub fn recreate_legacy(
     lock: &SandboxLock,
-    first: &mut FirstStart,
+    first: &FirstStart,
     can_prompt: bool,
     yes: bool,
 ) -> Result<(), Exit> {
-    if !first.is_new() {
+    let host_cwd = lock.host_cwd();
+    if !first.is_new() || !sandbox::lookup::has_legacy_sandbox(host_cwd) {
         return Ok(());
     }
-    let host_cwd = lock.host_cwd();
-    if sandbox::lookup::has_legacy_sandbox(host_cwd) {
-        ask_import(can_prompt, yes)?;
-        let result = migrate::import_legacy(context, lock);
-        first.after_import(&result);
-        return match result {
-            Ok(()) => {
-                cli::log!(
-                    "  {} {}",
-                    cli::check(),
-                    messages::start::sandbox_moved(lock.dir())
-                );
-                Ok(())
-            }
-            // An older airlock holds the old sandbox. Its text names the
-            // other instance, as for a lock that a different instance
-            // holds.
-            Err(e @ MigrateError::Running) => Err(anyhow::Error::from(e).into()),
-            Err(e) => Err(Exit::error(1, e)),
-        };
-    }
-    match migrate::adopt_local_config(host_cwd, lock.dir()) {
-        Ok(moved) => {
-            if moved {
-                first.keep();
-            }
-            Ok(())
-        }
-        Err(e) => {
-            // The move can fail after some files moved, for example at the
-            // remove of `.airlock`. The sandbox then has the only copy.
-            first.keep_if_changed(lock);
-            Err(Exit::error(1, e))
-        }
-    }
+    cli::log!(
+        "{} {}",
+        cli::red("✗"),
+        messages::start::LEGACY_SANDBOX_UNSUPPORTED
+    );
+    ask_recreate(can_prompt, yes)?;
+    // The old sandbox counts only in a real `.airlock` directory. The
+    // remove does not follow symlinks in it.
+    let airlock = host_cwd.join(".airlock").map_err(anyhow::Error::from)?;
+    airlock
+        .remove_dir_all()
+        .map_err(|e| Exit::error(1, messages::sandbox::remove_failed(&airlock, e)))?;
+    cli::log!(
+        "  {} {}",
+        cli::check(),
+        messages::start::LEGACY_SANDBOX_REMOVED
+    );
+    Ok(())
 }
 
-/// Ask before an old project sandbox moves into the data directory. The
-/// choices are "Continue" (default) and "Abort".
+/// Ask before the old project sandbox and `.airlock` go. The choices are
+/// "Re-create" (default) and "Abort".
 /// Returns:
 ///   `Ok` to continue. The exit for Abort or Esc, or an error if no
 ///   terminal is available and `yes` is not set.
-fn ask_import(can_prompt: bool, yes: bool) -> Result<(), Exit> {
+fn ask_recreate(can_prompt: bool, yes: bool) -> Result<(), Exit> {
     if yes {
         return Ok(());
     }
@@ -133,12 +109,12 @@ fn ask_import(can_prompt: bool, yes: bool) -> Result<(), Exit> {
         return Err(no_prompt());
     }
     let choices = [
-        messages::start::IMPORT_CONTINUE,
+        messages::start::RECREATE_CHOICE,
         messages::cli::ABORT_CHOICE,
     ]
     .map(|label| Choice { label });
     let answer = Choose {
-        title: messages::start::IMPORT_TITLE,
+        title: messages::start::RECREATE_TITLE,
         notes: &[],
         choices: &choices,
         default: 0,

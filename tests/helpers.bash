@@ -189,41 +189,64 @@ has_kvm_or_not_linux() {
     [[ "$(uname)" != "Linux" ]] || [[ -r /dev/kvm ]]
 }
 
+# Digest of the fake image that cache_test_image writes.
+TEST_IMAGE_DIGEST="sha256:$(printf '0%.0s' {1..63})1"
+
+# Image reference of the fake image, pinned to its digest. A start takes it
+# from the cache with no network request.
+TEST_IMAGE="airlock-test.invalid/cached@$TEST_IMAGE_DIGEST"
+
+# Write the fake image $TEST_IMAGE to the image cache of the data directory.
+# The image has one empty layer. A start with it does not boot a usable VM.
+cache_test_image() {
+    local oci layer hex="${TEST_IMAGE_DIGEST#sha256:}"
+    oci="$(data_dir)/oci"
+    layer="3.$(printf '0%.0s' {1..63})2"
+    mkdir -p "$oci/images" "$oci/layers/$layer"
+    printf '{"schema": "v3", "image_id": "%s", "name": "%s", "image_layers": ["%s"], "container_home": "/root", "uid": 0, "gid": 0, "cmd": ["/bin/sh"], "env": [], "user": ""}\n' \
+        "$TEST_IMAGE_DIGEST" "$TEST_IMAGE" "$layer" >"$oci/images/$hex"
+}
+
 # Make the sandbox of the current project, with no disk, and set $BOX_DIR to
 # its directory. Keep the sandbox if it exists. Keep airlock.toml of the
 # project. Skip the test when the host has no KVM, because start checks KVM
 # on Linux.
 make_box() {
     has_kvm_or_not_linux || skip "no KVM access"
-    local imported=""
     run_airlock sandboxes info --json
     if [[ "$status" -ne 0 ]]; then
-        imported=1
         local saved=""
         if [[ -e airlock.toml ]]; then
             saved="$(mktemp "$TEST_TEMP_DIR/config.XXXXXX")"
             mv airlock.toml "$saved"
         fi
-        write_config '[vm.image]
-name = "airlock-test.invalid/no-such-image:1"
-resolution = "docker"'
-        make_legacy_sandbox
+        # The cached image lets start make the disk with no network. The
+        # missing mount source then stops start before the VM boots. A
+        # sandbox with a disk stays after a failed start.
+        cache_test_image
+        write_config "[vm]
+image = \"$TEST_IMAGE\"
+
+[mounts.stop]
+source = \"$TEST_TEMP_DIR/no-such-dir\"
+target = \"/stop\""
         run_airlock --quiet start --yes --allow-configuration-changes
         rm -f airlock.toml
-        # Remove the .airlock directory if the import left it empty.
-        rmdir .airlock 2>/dev/null || true
         if [[ -n "$saved" ]]; then
             mv "$saved" airlock.toml
         fi
         run_airlock sandboxes info --json
         assert_success || return 1
+        BOX_DIR="$(sed -n 's/^ *"dir": "\(.*\)",$/\1/p' <<<"$output")"
+        [[ -d "$BOX_DIR" ]] || return 1
+        # Remove the files of the run: the box must be as new, with no disk,
+        # image or config of a last run.
+        rm -rf "$BOX_DIR"/disk.* "$BOX_DIR/image" "$BOX_DIR/run.json" \
+            "$BOX_DIR/ca.json" "$BOX_DIR/overlay"
+        return 0
     fi
     BOX_DIR="$(sed -n 's/^ *"dir": "\(.*\)",$/\1/p' <<<"$output")"
     [[ -d "$BOX_DIR" ]] || return 1
-    # The imported disk is not part of a new box. make_sandbox_disk adds it.
-    if [[ -n "$imported" ]]; then
-        rm -f "$BOX_DIR"/disk.*
-    fi
 }
 
 # Make a sandbox disk in the sandbox of the current project, with the disk
@@ -255,7 +278,7 @@ write_installs() {
 
 # Make a sandbox in the project directory, as older airlock versions made
 # it, with a disk that has the disk id [1, 2]. The next start offers to
-# import it. It is not registered.
+# re-create it. It is not registered.
 make_legacy_sandbox() {
     mkdir -p .airlock/sandbox
     truncate -s 1M .airlock/sandbox/disk.img

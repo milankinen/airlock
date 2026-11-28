@@ -1,6 +1,6 @@
 //! Tests of the sandbox location step of `airlock start`: where a new
-//! sandbox goes, and the import of a sandbox of an older version from the
-//! project directory into the data directory.
+//! sandbox goes, and the re-create of a sandbox that an older version kept
+//! in the project directory.
 
 use std::path::{Path, PathBuf};
 
@@ -9,7 +9,7 @@ use crate::messages;
 use crate::sandbox::start::Exit;
 use crate::sandbox::{self, FindOpts, registry};
 use crate::test_cfg::packs::test_packs;
-use crate::test_cfg::sandboxes::{cached_image, import_into_new, legacy_ca, legacy_sandbox};
+use crate::test_cfg::sandboxes::legacy_sandbox;
 use crate::test_cfg::start::{StartProject, locate_sandbox};
 use crate::test_cfg::{TempDir, block_on_local, eventually, temp_dir, test_context};
 use crate::util::VerifiedPath;
@@ -94,11 +94,6 @@ impl Home {
     }
 }
 
-/// The content of the file `name` in the sandbox directory `dir`.
-fn read(dir: &Path, name: &str) -> String {
-    std::fs::read_to_string(dir.join(name)).unwrap()
-}
-
 /// Test that a new sandbox goes to the data directory with its records,
 /// and that the project directory gets no sandbox data.
 ///   1. Start a project with one pack
@@ -128,20 +123,17 @@ fn new_sandbox_goes_to_data_dir_and_project_gets_no_sandbox_data() {
     assert_eq!(&entries[0].id, id);
 }
 
-/// Test that `--yes` imports an older project sandbox into the data
-/// directory with its disk, records and local project config, and removes
-/// the `.airlock` directory of the project.
+/// Test that `--yes` removes an older project sandbox with all of
+/// `.airlock`, also unknown files. The old sandbox is not supported
+/// anymore.
 ///   1. Make a sandbox with record files and a disk in the project, and a
-///      local project config, a `.gitignore` and a log next to it
+///      config, a `.gitignore`, a log and an unknown file next to it
 ///   2. Run the location step with `--yes`
-///   3. Check that the sandbox is registered and is in the data directory
-///   4. Check that the disk, the records and the local config moved, and
-///      that `run.json` is dropped
-///   5. Check that the sandbox has the image marker, because the old
-///      sandbox had no image
-///   6. Check that the `.airlock` directory of the project is gone
+///   3. Check that the new sandbox is registered and is in the data
+///      directory
+///   4. Check that the `.airlock` directory of the project is gone
 #[test]
-fn yes_moves_project_sandbox_and_local_config_and_removes_airlock_dir() {
+fn yes_removes_old_project_sandbox_with_airlock_dir() {
     let home = Home::new("");
     legacy_sandbox(&home.project);
     let airlock = home.project.join(".airlock");
@@ -149,111 +141,33 @@ fn yes_moves_project_sandbox_and_local_config_and_removes_airlock_dir() {
         ("airlock.toml", "[vm]\n"),
         (".gitignore", "*\n"),
         ("airlock.log", "log"),
+        (".init-done", ""),
     ] {
         std::fs::write(airlock.join(name), content).unwrap();
     }
 
     let dir = home.lock(true);
 
-    let entries = block_on_local(registry::list(&home.context.db)).unwrap();
+    let entries = home.registered();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].project, home.project.as_os_str());
-    assert_eq!(
-        dir,
-        home.context
-            .data
-            .sandboxes
-            .to_path()
-            .unwrap()
-            .join(&entries[0].id)
-    );
-    assert_eq!(read(&dir, "disk.img"), "disk");
-    assert_eq!(read(&dir, "ca.json"), legacy_ca());
-    assert!(dir.join("installs.json").is_file());
-    assert!(!dir.join("run.json").exists());
-    assert!(!dir.join("image").exists());
-    assert_eq!(read(&dir, "image.imported"), "");
-    assert_eq!(read(&dir, "airlock.toml"), "[vm]\n");
+    let boxes = home.context.data.sandboxes.to_path().unwrap();
+    assert_eq!(dir, boxes.join(&entries[0].id));
     assert!(!airlock.exists());
 }
 
-/// Test that a move is refused, and changes nothing, when the `.airlock`
-/// directory of the project holds files that airlock does not know.
-///   1. Make a project sandbox and an unknown file in `.airlock`
-///   2. Run the move and check the error names the file
-///   3. Run the location step with `--yes` and check that it fails
-///   4. Check that the sandbox and the file stay and the registry is empty
-#[test]
-fn move_with_extra_files_in_airlock_dir_is_refused_and_changes_nothing() {
-    let home = Home::new("");
-    legacy_sandbox(&home.project);
-    let extra = home.project.join(".airlock/.init-done");
-    std::fs::write(&extra, "").unwrap();
-
-    let Err(err) = block_on_local(import_into_new(
-        &home.context,
-        &crate::test_cfg::oci::verified_dir(&home.project),
-    )) else {
-        panic!("import must fail");
-    };
-    let err = err.to_string();
-    assert!(
-        err.starts_with(".airlock has extra files (.init-done), cannot migrate"),
-        "{err}"
-    );
-    assert!(
-        block_on_local(locate_sandbox(
-            &home.context,
-            &crate::test_cfg::oci::verified_dir(&home.project),
-            false,
-            true
-        ))
-        .is_err()
-    );
-
-    assert!(home.project_sandbox().join("disk.img").is_file());
-    assert!(extra.is_file());
-    assert!(
-        block_on_local(registry::list(&home.context.db))
-            .unwrap()
-            .is_empty()
-    );
-}
-
-/// Test that a new sandbox in the data directory takes the local project
-/// config from `.airlock`, so that the config is not in the repository.
-///   1. Write a local project config in `.airlock` of a project without a
-///      sandbox
-///   2. Run the location step
-///   3. Check that the config is in the new sandbox directory and that
-///      `.airlock` is gone
-#[test]
-fn new_data_dir_sandbox_takes_local_config_out_of_project() {
-    let home = Home::new("");
-    std::fs::create_dir_all(home.project.join(".airlock")).unwrap();
-    std::fs::write(home.project.join(".airlock/airlock.json"), "{}").unwrap();
-
-    let dir = home.lock(false);
-
-    assert!(dir.starts_with(home.context.data.sandboxes.to_path().unwrap()));
-    assert_eq!(read(&dir, "airlock.json"), "{}");
-    assert!(!home.project.join(".airlock").exists());
-}
-
 /// Test that without a terminal and without `--yes`, an older project
-/// sandbox stops the start and changes nothing. A marker of the removed
-/// `keep-in-project` choice does not change this. A script must not move
-/// sandbox data without consent.
-///   1. Make a sandbox with record files and the keep marker in the project
+/// sandbox stops the start and changes nothing. A script must not delete
+/// the old disk without consent.
+///   1. Make a sandbox with record files in the project
 ///   2. Run the location step without a terminal and without `--yes`
 ///   3. Check exit code 1, that the files in the project stay the same,
 ///      and that the registry and the data directory have no sandbox
-///   4. Run the step with `--yes` and check that the sandbox moves
+///   4. Run the step with `--yes` and check that `.airlock` is gone
 #[test]
 fn old_sandbox_without_terminal_stops_start_and_changes_nothing() {
     let home = Home::new("");
     legacy_sandbox(&home.project);
-    std::fs::write(home.project_sandbox().join("keep-in-project"), "").unwrap();
     let before = tree(&home.project);
 
     assert!(matches!(home.try_lock(false), Err(Exit::Code(1))));
@@ -262,9 +176,27 @@ fn old_sandbox_without_terminal_stops_start_and_changes_nothing() {
     let boxes = home.context.data.sandboxes.to_path().unwrap();
     assert!(std::fs::read_dir(boxes).map_or(true, |mut d| d.next().is_none()));
 
-    let moved = home.lock(true);
-    assert!(moved.starts_with(boxes));
-    assert_eq!(read(&moved, "ca.json"), legacy_ca());
+    let dir = home.lock(true);
+    assert!(dir.starts_with(boxes));
+    assert!(!home.project.join(".airlock").exists());
+}
+
+/// Test that a `--yes` start with an older project sandbox makes a new
+/// sandbox and starts it.
+///   1. Make an older project sandbox with a disk
+///   2. Start with `--yes` and check that it starts
+///   3. Check that the sandbox is in the data directory, and that
+///      `.airlock` is gone
+#[test]
+fn yes_start_recreates_old_project_sandbox() {
+    let project = StartProject::new(test_packs());
+    legacy_sandbox(&project.project_dir());
+
+    project.start("", true).unwrap();
+
+    let dir = project.sandbox_dir();
+    assert!(dir.starts_with(project.context().data.sandboxes.to_path().unwrap()));
+    assert!(!project.project_dir().join(".airlock").exists());
 }
 
 /// The files under `dir`, with their content, in name order. A symlink
@@ -292,86 +224,21 @@ fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     files
 }
 
-/// Test that a `--yes` start imports an older project sandbox and then
-/// stops at the config check. Nobody accepted the config that made the
-/// imported disk. `--allow-configuration-changes` lets the start go on.
-///   1. Make an older project sandbox with a disk and a known image
-///   2. Start with `--yes` and check exit code 2
-///   3. Check that the sandbox moved into the data directory with its disk
-///   4. Start with `--yes` and `--allow-configuration-changes` and check
-///      that it starts
+/// Test that a file at `.airlock/sandbox` is not an old sandbox. The guest
+/// can write the project, and a planted file must not stop scripted starts
+/// or make `--yes` remove `.airlock`.
+///   1. Write a file at `.airlock/sandbox` in the project
+///   2. Run the location step without a terminal and without `--yes`
+///   3. Check that the step makes a sandbox, and that the file stays
 #[test]
-fn yes_start_imports_old_sandbox_and_stops_at_config_check_until_allowed() {
-    let project = StartProject::new(test_packs());
-    let old = legacy_sandbox(&project.project_dir());
-    let (_, image_json) = cached_image(project.context(), "alpine");
-    std::fs::write(old.join("image"), image_json).unwrap();
-
-    assert!(matches!(project.start("", true), Err(Exit::Code(2))));
-
-    let dir = project.sandbox_dir();
-    assert!(dir.starts_with(project.context().data.sandboxes.to_path().unwrap()));
-    assert_eq!(read(&dir, "disk.img"), "disk");
-    assert!(!project.project_dir().join(".airlock").exists());
-
-    project.start_with("", true, true).unwrap();
-}
-
-/// Test that a running project sandbox is not moved. The start fails on the
-/// lock with the text that names the other instance, and the sandbox stays
-/// in the project.
-///   1. Make a project sandbox and hold its lock, as a running VM of an
-///      older airlock does
-///   2. Run the step with `--yes` and check that it fails with the "in use"
-///      text
-///   3. Check that the sandbox stays and the registry is empty
-#[test]
-fn running_project_sandbox_is_not_moved() {
+fn file_at_project_sandbox_path_is_not_old_sandbox() {
     let home = Home::new("");
-    legacy_sandbox(&home.project);
-    // An older airlock holds the `lock` file of the project sandbox.
-    let old = crate::util::PinnedDir::pin(&home.project_sandbox()).unwrap();
-    std::fs::write(home.project_sandbox().join("lock"), b"").unwrap();
-    let _running = old.try_lock("lock").unwrap().unwrap();
+    std::fs::create_dir_all(home.project.join(".airlock")).unwrap();
+    std::fs::write(home.project_sandbox(), "").unwrap();
 
-    let result = block_on_local(locate_sandbox(
-        &home.context,
-        &crate::test_cfg::oci::verified_dir(&home.project),
-        false,
-        true,
-    ));
-    let Err(Exit::Failed(error)) = result else {
-        panic!("the step did not fail with an error");
-    };
-    assert_eq!(error.to_string(), messages::project::SANDBOX_IN_USE);
-    assert!(home.project_sandbox().join("disk.img").is_file());
-    assert!(
-        block_on_local(registry::list(&home.context.db))
-            .unwrap()
-            .is_empty()
-    );
-}
+    let dir = home.lock(false);
 
-/// Test that `--yes` with `--allow-configuration-changes` does not make an
-/// imported sandbox again when its old image is not known. Each image is a
-/// change for it, and a re-create would delete the imported disk without a
-/// question.
-///   1. Make an older project sandbox with a disk and no image file
-///   2. Start with `--yes` and `--allow-configuration-changes`
-///   3. Check that the start stops with exit code 2, and that the imported
-///      disk stays
-#[test]
-fn yes_start_keeps_imported_disk_when_old_image_is_unknown() {
-    let project = StartProject::new(test_packs());
-    legacy_sandbox(&project.project_dir());
-
-    assert!(matches!(
-        project.start_with("", true, true),
-        Err(Exit::Code(2))
-    ));
-
-    let dir = project.sandbox_dir();
-    assert!(dir.starts_with(project.context().data.sandboxes.to_path().unwrap()));
-    assert_eq!(read(&dir, "disk.img"), "disk");
-    assert_eq!(read(&dir, "image.imported"), "");
+    let boxes = home.context.data.sandboxes.to_path().unwrap();
+    assert!(dir.starts_with(boxes));
+    assert!(home.project_sandbox().is_file());
 }

@@ -451,8 +451,7 @@ impl VerifiedPath {
 
     /// Write `contents` to the file. Creates or truncates the file, as the
     /// standard write. It is not atomic.
-    // Only the asset extract uses it, and test builds do not extract.
-    #[cfg_attr(test, allow(dead_code))]
+    #[cfg(any(test, target_os = "macos"))]
     pub(crate) fn write(&self, contents: impl AsRef<[u8]>) -> io::Result<()> {
         fs::write(self.to_path()?, contents)
     }

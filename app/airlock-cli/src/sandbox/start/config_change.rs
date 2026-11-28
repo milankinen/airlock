@@ -385,7 +385,7 @@ async fn resolve_current(
     home: &VerifiedPath,
 ) -> anyhow::Result<Option<(Value, HostPaths)>> {
     let local_dir = sandbox::lookup::local_config_dir(input.sandbox_dir)?;
-    let config = LayeredConfig::load_from(home, input.project_root, &local_dir)?;
+    let config = LayeredConfig::load_from(home, input.project_root, Some(&local_dir))?;
     if !config.has_project_config() {
         return Ok(None);
     }

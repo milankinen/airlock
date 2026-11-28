@@ -149,66 +149,6 @@ impl PinnedDir {
         Ok(Some(file))
     }
 
-    /// Read the regular file `name` (see [`Self::open_regular`] for the
-    /// checks).
-    /// Args:
-    ///  - `name`: File name
-    ///  - `cap`: Maximum file size in bytes
-    ///
-    /// Returns:
-    ///   The file content, or `Ok(None)` if the file does not exist. Error
-    ///   if a check fails or the file is larger than `cap`.
-    pub fn read_single(&self, name: impl AsRef<OsStr>, cap: u64) -> io::Result<Option<Vec<u8>>> {
-        let name = name.as_ref();
-        let Some(file) = self.open_regular(name)? else {
-            return Ok(None);
-        };
-        self.read_capped(name, file, cap).map(Some)
-    }
-
-    /// Take an exclusive lock on the regular file `name`. Does not wait and
-    /// creates nothing.
-    /// Returns:
-    ///   The file that holds the lock until it drops, or `Ok(None)` if the
-    ///   file does not exist. Error `WouldBlock` if a different holder has
-    ///   the lock.
-    pub fn try_lock(&self, name: impl AsRef<OsStr>) -> io::Result<Option<File>> {
-        let Some(file) = self.open_file(name.as_ref())? else {
-            return Ok(None);
-        };
-        // SAFETY: the fd is open. `flock` does not touch memory.
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if rc != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Some(file))
-    }
-
-    /// Move the entry `name` of this directory to `to_name` in the directory
-    /// `to`. Replaces an entry at `to_name`. Does not follow a symlink at
-    /// either name.
-    pub fn rename_into(
-        &self,
-        name: impl AsRef<OsStr>,
-        to: &PinnedDir,
-        to_name: impl AsRef<OsStr>,
-    ) -> io::Result<()> {
-        let (from, target) = (file_name(name.as_ref())?, file_name(to_name.as_ref())?);
-        // SAFETY: both fds are open and both names are valid C strings.
-        let rc = unsafe {
-            libc::renameat(
-                self.fd.as_raw_fd(),
-                from.as_ptr(),
-                to.fd.as_raw_fd(),
-                target.as_ptr(),
-            )
-        };
-        if rc != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-
     /// Open the regular file `name` to read it. The current user must own it.
     /// Returns:
     ///   The open file, or `Ok(None)` if the file does not exist.
@@ -409,27 +349,6 @@ impl PinnedDir {
                 Err(e)
             }
         }
-    }
-
-    /// Make the file `name` atomically with `make`. If `make` fails, the temp
-    /// entry is removed.
-    /// Args:
-    ///  - `name`: File name
-    ///  - `make`: Makes a new file. It gets this directory and a temp name
-    ///    that does not exist.
-    #[cfg(target_os = "macos")]
-    pub(crate) fn make_with(
-        &self,
-        name: &OsStr,
-        make: impl FnOnce(BorrowedFd<'_>, &std::ffi::CStr) -> io::Result<()>,
-    ) -> io::Result<()> {
-        file_name(name)?;
-        let tmp = temp_name(name);
-        if let Err(e) = make(self.fd.as_fd(), &tmp) {
-            unsafe { libc::unlinkat(self.fd.as_raw_fd(), tmp.as_ptr(), 0) };
-            return Err(e);
-        }
-        self.commit_temp(&tmp, name)
     }
 
     /// Rename the temp file `tmp` over `name`. If the rename fails, remove

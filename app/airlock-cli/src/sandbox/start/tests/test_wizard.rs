@@ -253,13 +253,6 @@ fn user_image_is_preselected_until_distro_pack_is_chosen() {
     assert_eq!(target, Target::Local);
     let dir = temp_dir();
     let generated = form.answers(target).config(&verified_dir(dir.path()));
-    assert_eq!(
-        generated.path(),
-        dir.path()
-            .join(".airlock/airlock.toml")
-            .display()
-            .to_string()
-    );
     let resolved = resolve_project_toml(&generated.toml).unwrap();
     assert!(resolved.packs.is_empty());
     assert_eq!(resolved.values.vm.image.name, "my/image:1");

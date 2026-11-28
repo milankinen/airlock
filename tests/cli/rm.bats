@@ -72,13 +72,13 @@ setup() {
     assert_output_contains "No sandbox to remove"
 }
 
-# Test that rm does not touch a sandbox in the project directory that start
-# did not import. The sandbox of the registry is the only one that rm
+# Test that rm does not touch a sandbox that an older version kept in the
+# project directory. The sandbox of the registry is the only one that rm
 # removes.
 #   1. Make a legacy sandbox in the project and no registered sandbox
 #   2. Run rm -f
 #   3. Check the message and that the legacy sandbox stays
-@test "rm keeps unimported project sandbox" {
+@test "rm keeps old project sandbox" {
     make_legacy_sandbox
     run_airlock rm -f
     assert_success

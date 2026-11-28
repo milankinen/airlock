@@ -977,10 +977,10 @@ pub mod config {
         format!("packs {owner} and {pack} both set `{key}` ({base} vs {overlay})")
     }
 
-    /// Error when a local config directory outside `.airlock` resolves into
-    /// the project directory.
+    /// Error when the local config directory of a sandbox resolves into the
+    /// project directory.
     pub fn local_dir_in_project(local_dir: impl Display, project: impl Display) -> String {
-        format!("{local_dir} is in the project directory {project}, but not in its .airlock")
+        format!("{local_dir} is in the project directory {project}")
     }
 
     /// Error when a config file appears while the setup questions are open.
@@ -2759,18 +2759,13 @@ pub mod project {
         format!("remove sandbox disk id: {err}")
     }
 
-    /// Error when another user owns the `.airlock` directory.
-    pub fn airlock_dir_foreign_owner(path: impl Display) -> String {
-        format!("{path} is owned by another user")
-    }
-
     /// Error when another airlock instance with a known process ID holds the sandbox lock.
     pub fn sandbox_in_use_by_pid(pid: impl Display) -> String {
         format!("another airlock instance (pid {pid}) is using this sandbox")
     }
 
     /// Error when another airlock instance holds the sandbox lock. Shows in the
-    /// project lock, in `start` and in the import of an old sandbox.
+    /// project lock and in `start`.
     pub const SANDBOX_IN_USE: &str = "another airlock instance is using this sandbox";
 
     /// Error when the sandbox lock cannot be taken.
@@ -3048,51 +3043,6 @@ pub mod sandbox {
     /// Error when a random sandbox id cannot be made.
     pub fn random_id_failed(err: impl Display) -> String {
         format!("random sandbox id: {err}")
-    }
-
-    /// Error when a path must be a directory but is not.
-    pub fn not_a_directory(path: impl Display) -> String {
-        format!("{path} is not a directory")
-    }
-
-    /// Error when `.airlock` holds files that airlock does not know.
-    pub fn extra_files(names: &[String]) -> String {
-        format!(
-            ".airlock has extra files ({}), cannot migrate, remove them and run `airlock start` again",
-            names.join(", ")
-        )
-    }
-
-    /// Error when the sandbox directory to move does not exist.
-    pub fn does_not_exist(path: impl Display) -> String {
-        format!("{path} does not exist")
-    }
-
-    /// Shows when the import copies the sandbox disk, because the old
-    /// sandbox and the data directory are on different file systems.
-    pub fn copying_disk(to: impl Display) -> String {
-        format!("Copying the sandbox disk to {to} (different file system)...")
-    }
-
-    /// Error when a file of the old sandbox changed while the import moved it.
-    pub fn changed_during_import(path: impl Display) -> String {
-        format!("{path} changed during the import")
-    }
-
-    /// Error when an import failed and its disk could not go back to the old
-    /// sandbox. The new sandbox stays, because it has the only disk copy.
-    pub fn disk_kept(disk: impl Display, back: impl Display, cause: impl Display) -> String {
-        format!("import failed ({cause}) and disk move back failed ({back}), disk is in {disk}")
-    }
-
-    /// Warning when the old `.airlock` directory stays after an import.
-    pub fn remove_old_dir_failed(path: impl Display, err: impl Display) -> String {
-        format!("could not remove {path}: {err}; remove it manually")
-    }
-
-    /// Error when moving a path fails.
-    pub fn move_failed(from: impl Display, to: impl Display, err: impl Display) -> String {
-        format!("move {from} to {to}: {err}")
     }
 }
 
@@ -3472,22 +3422,25 @@ pub mod start {
     pub const SANDBOX_REMOVED_DURING_START: &str =
         "the sandbox was removed while airlock started it; run `airlock start` again";
 
-    /// Shows when an old project sandbox must move but no terminal is
-    /// available for the question.
-    pub const LEGACY_SANDBOX_NO_PROMPT: &str = "old sandbox in .airlock/sandbox, run `airlock start` \
-                                                in a terminal, or with --yes, to move it";
+    /// Error when the project has a sandbox of an older version in
+    /// `.airlock/sandbox`.
+    pub const LEGACY_SANDBOX_UNSUPPORTED: &str =
+        "sandbox in .airlock/sandbox is from an older airlock version and is not supported anymore";
 
-    /// Title of the question before an old project sandbox moves into the
-    /// data directory.
-    pub const IMPORT_TITLE: &str = "Sandbox data moves to the airlock data dir for security.";
+    /// Shows when an old project sandbox must be re-created but no terminal
+    /// is available for the question.
+    pub const LEGACY_SANDBOX_NO_PROMPT: &str = "run `airlock start` in a terminal, or with --yes, \
+                                                to remove .airlock and re-create the sandbox";
 
-    /// Choice label to move the old project sandbox and continue.
-    pub const IMPORT_CONTINUE: &str = "Continue";
+    /// Title of the question before the old project sandbox goes.
+    pub const RECREATE_TITLE: &str =
+        "Re-create removes .airlock with the old sandbox disk and all other files in it.";
 
-    /// Shows after the sandbox moved into the data directory.
-    pub fn sandbox_moved(dir: impl Display) -> String {
-        format!("Sandbox moved to {dir}")
-    }
+    /// Choice label to remove the old project sandbox and continue.
+    pub const RECREATE_CHOICE: &str = "Re-create";
+
+    /// Shows after the old project sandbox is removed.
+    pub const LEGACY_SANDBOX_REMOVED: &str = "Old sandbox removed";
 
     /// Shows when an install fails, with the path of the install log.
     pub fn full_log(path: impl Display) -> String {

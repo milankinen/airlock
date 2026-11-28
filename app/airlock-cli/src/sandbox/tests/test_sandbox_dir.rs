@@ -55,63 +55,30 @@ fn sandbox_lock_is_exclusive_and_is_running_tracks_both_locks() {
     eventually("lock is taken", || lock_sandbox(tmp.path()).ok());
 }
 
-/// Test that the `.airlock` setup and the sandbox lock never write
-/// through a symlink, so that a hostile project cannot make airlock
-/// change host files.
-///   1. Make `.airlock/.gitignore` and the lock file symlinks to a host
+/// Test that the sandbox lock never writes through a symlink, so that a
+/// hostile sandbox cannot make airlock change host files.
+///   1. Make the lock file a symlink to a host file
+///   2. Take the lock, and check that it fails and that the host file did
+///      not change
+///   3. Remove the symlink and check that the lock makes a regular lock
 ///      file
-///   2. Set up `.airlock` and take the lock, and check that the host file
-///      did not change
-///   3. Remove the symlinks and check that the setup writes `.gitignore`
-///      and the lock makes a regular lock file
-///   4. Make `.airlock` a symlink to a directory and check the error,
-///      and that the target stays empty
 #[test]
-fn cache_dir_and_lock_do_not_follow_symlinks() {
+fn lock_does_not_follow_symlink() {
     let tmp = temp_dir();
     let dir = tmp.path().join("project");
     let victim = tmp.path().join("victim");
     std::fs::write(&victim, "host file").unwrap();
-    std::fs::create_dir_all(dir.join(".airlock")).unwrap();
     std::fs::create_dir_all(dir.join("sandbox")).unwrap();
-    symlink(&victim, dir.join(".airlock/.gitignore")).unwrap();
     symlink(&victim, dir.join("sandbox/run.lock")).unwrap();
 
-    // The setup does not overwrite the `.gitignore` symlink. The lock
-    // refuses its symlink.
-    ensure_cache_dir(&verified(&dir)).unwrap();
     assert!(lock_sandbox(&dir).is_err());
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), "host file");
 
-    std::fs::remove_file(dir.join(".airlock/.gitignore")).unwrap();
     std::fs::remove_file(dir.join("sandbox/run.lock")).unwrap();
-    ensure_cache_dir(&verified(&dir)).unwrap();
-    assert_eq!(
-        std::fs::read_to_string(dir.join(".airlock/.gitignore")).unwrap(),
-        "*\n"
-    );
     let lock = lock_sandbox(&dir).unwrap();
     let meta = std::fs::symlink_metadata(dir.join("sandbox/run.lock")).unwrap();
     assert!(meta.is_file());
     drop(lock);
-
-    let other = tmp.path().join("other");
-    std::fs::create_dir(&other).unwrap();
-    std::fs::remove_dir_all(dir.join(".airlock")).unwrap();
-    symlink(&other, dir.join(".airlock")).unwrap();
-    let err = ensure_cache_dir(&verified(&dir)).unwrap_err();
-    // The temp dir can be behind a symlink (macOS `/var`), so the
-    // resolved path can differ from the given path.
-    let real = std::fs::canonicalize(&dir).unwrap().join(".airlock");
-    assert_eq!(
-        err.to_string(),
-        format!(
-            "refusing path {} ({1}): {1} is a symlink",
-            dir.join(".airlock").display(),
-            real.display()
-        )
-    );
-    assert!(!other.join(".gitignore").exists());
 }
 
 /// Test that the run data and the CA never go through a symlink in the
@@ -208,22 +175,6 @@ fn ca_json_fifo_is_replaced_and_ca_json_dir_fails_open() {
     std::fs::remove_file(sandbox.join("ca.json")).unwrap();
     std::fs::create_dir(sandbox.join("ca.json")).unwrap();
     assert!(open_with_lock().is_err());
-}
-
-/// Test that an `.airlock` directory of another user is refused.
-///   1. Check that a directory of the current user has no problem
-///   2. Check the message for a directory of another user
-#[test]
-fn airlock_dir_owned_by_another_user_is_refused() {
-    let path = Path::new("/some/.airlock");
-    let euid = unsafe { libc::geteuid() };
-    let other = euid.wrapping_add(1);
-    let path = path.display();
-    assert_eq!(airlock_dir_problem_for(&path, euid), None);
-    assert_eq!(
-        airlock_dir_problem_for(&path, other),
-        Some("/some/.airlock is owned by another user".to_string())
-    );
 }
 
 /// Open a project with an empty config in `dir`.

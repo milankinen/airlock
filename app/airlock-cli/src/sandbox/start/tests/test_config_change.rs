@@ -152,7 +152,7 @@ fn approved_rule_change_in_project_file_does_not_ask_again() {
             LayeredConfig::load_from(
                 &project.context().home,
                 &project_dir,
-                &verified_dir(local.path()),
+                Some(&verified_dir(local.path())),
             )
             .unwrap()
         };
@@ -255,7 +255,7 @@ fn rule_change_with_keys_planted_in_project_file_is_refused() {
             LayeredConfig::load_from(
                 &project.context().home,
                 &project_dir,
-                &verified_dir(local.path()),
+                Some(&verified_dir(local.path())),
             )
             .unwrap()
         };
@@ -319,7 +319,7 @@ fn start_from_file(project: &StartProject, toml: &str) {
     let config = LayeredConfig::load_from(
         &project.context().home,
         &verified_dir(&project.project_dir()),
-        &verified_dir(local.path()),
+        Some(&verified_dir(local.path())),
     )
     .unwrap();
     project.start_config(&config, false, false).unwrap();

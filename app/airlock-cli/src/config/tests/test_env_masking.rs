@@ -37,7 +37,7 @@ fn masked_env_from_layered_files_reaches_guest_only_as_surrogate() {
             inject = ["PLAIN"]
             "#,
         )
-        .project_file(".airlock/airlock.toml", "[env]\nLATER = { mask = true }\n")
+        .local_file("airlock.toml", "[env]\nLATER = { mask = true }\n")
         .project_file("airlock.local.toml", "[env]\nTOKEN = \"${HOST_OTHER}\"\n");
     let vault = host_env_vault(&[
         ("HOST_TOKEN", "real-value-1234"),
