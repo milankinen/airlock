@@ -61,27 +61,32 @@ pub fn resolve_layers_in(
 /// A temporary home directory, project directory and sandbox directory
 /// with real config files. It loads and resolves them as the CLI does.
 pub struct ConfigDirs {
-    dir: TempDir,
+    _dir: TempDir,
+    // The temp dir with links resolved. Loaded paths resolve links, for
+    // example `/var` to `/private/var` on macOS, so the expected paths
+    // in the tests must resolve them too.
+    root: PathBuf,
 }
 
 impl ConfigDirs {
     /// Make empty home, project and sandbox directories.
     pub fn new() -> Self {
         let dir = temp_dir();
+        let root = dir.path().canonicalize().unwrap();
         for name in ["home", "project", "box"] {
-            std::fs::create_dir(dir.path().join(name)).unwrap();
+            std::fs::create_dir(root.join(name)).unwrap();
         }
-        Self { dir }
+        Self { _dir: dir, root }
     }
 
     /// The home directory.
     pub fn home(&self) -> PathBuf {
-        self.dir.path().join("home")
+        self.root.join("home")
     }
 
     /// The project directory.
     pub fn project(&self) -> PathBuf {
-        self.dir.path().join("project")
+        self.root.join("project")
     }
 
     /// The project directory as a verified path.
@@ -97,7 +102,7 @@ impl ConfigDirs {
 
     /// The sandbox directory, with the local project file.
     pub fn local(&self) -> PathBuf {
-        self.dir.path().join("box")
+        self.root.join("box")
     }
 
     /// Write `content` to the local project file `name` in the sandbox
