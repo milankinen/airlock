@@ -30,9 +30,11 @@ not a sandbox. See `docs/manual/src/technical/test-backend.md`.
 - `spawn.rs`: `tokio::process` with pipes and `process_group(0)`, or
   `pty-process` (new session). A pre-exec hook changes to the cwd (`/`
   as fallback) and sets `PR_SET_PDEATHSIG` on Linux. `Groups` records
-  all process groups. `stop()` aborts the fake guest tasks, kills all
-  groups and waits until `killpg(pgid, 0)` gives `ESRCH` (the relay
-  tasks reap the leaders). Linux signal numbers from the host map to the
+  the groups whose leader is not reaped. `Groups::wait` reaps and
+  removes the group with no await between, so a kill never hits a new
+  group with a reused PID. `stop()` aborts the fake guest tasks, kills
+  all groups and waits until they are gone. Signals go through their own
+  task, so a full output channel does not block a kill. Linux signal numbers from the host map to the
   host signals (USR1/USR2 and others differ on macOS).
 - `daemons.rs`: restart policy, max restarts, linear backoff, graceful
   stop with the spec signal and timeout to the process group.
@@ -40,6 +42,8 @@ not a sandbox. See `docs/manual/src/technical/test-backend.md`.
   connection. The absolute-form request goes to `NetworkProxy.connect`;
   the host HTTP stack applies rules and middleware. `CONNECT` gets 501.
   It starts in `boot` before the daemons, so they get the proxy env.
+- The install boot refuses all pack installers on this backend: the
+  scripts expect root in a guest and would run on the host.
 - `loopback.rs`: `connectToGuestPort` and `bindHostPort` on the host
   loopback. The code moved from the `LoopbackGuest` test fake, which now
   uses it.
@@ -51,5 +55,8 @@ not a sandbox. See `docs/manual/src/technical/test-backend.md`.
   with a real `Network`.
 - E2E tests in `vm/test_vmm/tests/`: processes (pipes, PTY, stdin,
   signal, kill, stop), daemons, loopback forwards and the HTTP proxy.
+- Bats: `use_test_vmm` (separate test home with `vmm = "test"`,
+  `AIRLOCK_INTERNAL_TESTING=1`). `make_box` does a real start. The CLI
+  tests that skipped without KVM now run (35 tests).
 - The start test fixtures use `Vmm::Test`, because
   `cloud_hypervisor::load()` now fails on Linux without KVM.
