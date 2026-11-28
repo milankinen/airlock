@@ -11,6 +11,9 @@
 //!  * processes with a terminal or with pipes, signals and kill
 //!  * daemons with restarts and graceful stop, and their log files
 //!  * port forwards, because the guest loopback is the host loopback
+//!  * an HTTP proxy for plain HTTP, that the process env points to. The
+//!    host network rules apply to the requests through it. HTTPS and
+//!    programs that do not use the proxy go out with no rules.
 //!
 //! It ignores mounts, image layers, caches, the disk, the CA cert and the
 //! host bridges (clipboard, browser, MCP).
@@ -19,6 +22,7 @@ mod backend;
 mod daemons;
 mod guest;
 pub(crate) mod loopback;
+mod proxy;
 mod spawn;
 #[cfg(test)]
 mod tests;

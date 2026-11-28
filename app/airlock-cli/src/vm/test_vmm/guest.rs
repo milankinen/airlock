@@ -5,7 +5,7 @@
 //! host programs on the path. The guest loopback is the host loopback.
 //! Calls for features that need a VM do nothing or fail.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::os::unix::io::{FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
@@ -19,6 +19,7 @@ use tokio::task::AbortHandle;
 
 use super::daemons::{self, DaemonSet};
 use super::loopback;
+use super::proxy::Proxy;
 use super::spawn::{self, Command, Groups};
 use crate::messages;
 use crate::util::VerifiedPath;
@@ -50,7 +51,8 @@ pub(super) fn start(
     let network: network_proxy::Client = network_rpc.bootstrap(rpc_twoparty_capnp::Side::Server);
 
     let guest = Guest {
-        _network: network,
+        network,
+        proxy: OnceCell::new(),
         home: home.to_string(),
         daemon_logs: sandbox_dir.join("process/daemons")?,
         groups,
@@ -91,7 +93,9 @@ fn transport(
 /// The fake guest supervisor.
 struct Guest {
     /// Network of the host. The HTTP proxy uses it.
-    _network: network_proxy::Client,
+    network: network_proxy::Client,
+    /// HTTP proxy of the processes. Set on the boot.
+    proxy: OnceCell<Proxy>,
     /// Home dir of the processes.
     home: String,
     /// Record of the process groups.
@@ -107,7 +111,13 @@ struct Guest {
 impl Guest {
     /// Make the host env of a process from its guest env `env`.
     fn host_env(&self, env: &[String]) -> Vec<(String, String)> {
-        host_env(env, &self.home, &std::env::var("PATH").unwrap_or_default())
+        let proxy_port = self.proxy.get().map_or(0, Proxy::port);
+        host_env(
+            env,
+            &self.home,
+            &std::env::var("PATH").unwrap_or_default(),
+            proxy_port,
+        )
     }
 }
 
@@ -116,16 +126,17 @@ impl Guest {
 ///  - `env`: Guest env as `KEY=VALUE`
 ///  - `home`: Home dir of the processes
 ///  - `host_path`: `PATH` of the host
+///  - `proxy_port`: Port of the HTTP proxy on `127.0.0.1`
 ///
 /// Returns:
 ///   The env with `HOME` set to `home`, the host path after the guest path,
-///   and no browser shim.
-fn host_env(env: &[String], home: &str, host_path: &str) -> Vec<(String, String)> {
+///   no browser shim, and the HTTP proxy env.
+fn host_env(env: &[String], home: &str, host_path: &str, proxy_port: u16) -> Vec<(String, String)> {
     let shim_dir = BROWSER_SHIM.rsplit_once('/').map_or("/", |(dir, _)| dir);
     let mut out: Vec<(String, String)> = env
         .iter()
         .map(|e| e.split_once('=').unwrap_or((e, "")))
-        .filter(|(k, _)| !matches!(*k, "HOME" | "PATH" | "BROWSER"))
+        .filter(|(k, _)| !matches!(*k, "HOME" | "PATH" | "BROWSER") && !PROXY_ENV.contains(k))
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
     let guest_path = env
@@ -144,8 +155,17 @@ fn host_env(env: &[String], home: &str, host_path: &str) -> Vec<(String, String)
     };
     out.push(("HOME".into(), home.into()));
     out.push(("PATH".into(), path));
+    // Only plain HTTP goes through the proxy. Thus no `HTTPS_PROXY`.
+    let proxy = format!("http://127.0.0.1:{proxy_port}");
+    let no_proxy = "localhost,127.0.0.1";
+    for (key, value) in PROXY_ENV.iter().zip([&*proxy, &*proxy, no_proxy, no_proxy]) {
+        out.push((key.to_string(), value.to_string()));
+    }
     out
 }
+
+/// Proxy env vars that the fake guest sets.
+const PROXY_ENV: [&str; 4] = ["HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"];
 
 /// Read a text list of a request.
 fn texts(list: capnp::text_list::Reader<'_>) -> Result<Vec<String>, capnp::Error> {
@@ -161,6 +181,11 @@ impl supervisor::Server for Guest {
         if self.booted.replace(true) {
             return Err(capnp::Error::failed("boot was already called".into()));
         }
+        // Start the proxy first: the daemons get its port in their env.
+        let proxy = Proxy::start(self.network.clone())
+            .await
+            .map_err(|e| capnp::Error::failed(format!("start the HTTP proxy: {e}")))?;
+        let _ = self.proxy.set(proxy);
         let daemons = params
             .get()?
             .get_daemons()?
@@ -289,29 +314,37 @@ mod tests {
     }
 
     /// Test that the host env replaces `HOME`, puts the host path after the
-    /// guest path and drops the browser shim, so host programs run with a
-    /// private home dir.
-    ///   1. Make the host env of a guest env with the browser shim
-    ///   2. Check `HOME`, `PATH` and that `BROWSER` is gone
+    /// guest path, drops the browser shim and sets the proxy env, so host
+    /// programs run with a private home dir and use the HTTP proxy.
+    ///   1. Make the host env of a guest env with the browser shim and a
+    ///      proxy var
+    ///   2. Check `HOME`, `PATH`, the proxy vars and that `BROWSER` is gone
     ///   3. Check that an empty guest path gives only the host path
     #[test]
-    fn host_env_replaces_home_and_appends_host_path_without_browser_shim() {
+    fn host_env_replaces_home_appends_host_path_and_sets_proxy_without_browser_shim() {
         let guest = env(&[
             "HOME=/root",
             "PATH=/run/airlock/bin:/usr/local/bin",
             "BROWSER=/run/airlock/bin/xdg-open",
+            "http_proxy=http://guest:1",
             "LANG=C.UTF-8",
         ]);
+        let proxy = "http://127.0.0.1:3128";
+        let no_proxy = "localhost,127.0.0.1";
         assert_eq!(
-            host_env(&guest, "/sandbox/home", "/usr/bin:/bin"),
+            host_env(&guest, "/sandbox/home", "/usr/bin:/bin", 3128),
             [
                 ("LANG".into(), "C.UTF-8".into()),
                 ("HOME".into(), "/sandbox/home".into()),
                 ("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()),
+                ("HTTP_PROXY".into(), proxy.into()),
+                ("http_proxy".into(), proxy.into()),
+                ("NO_PROXY".into(), no_proxy.into()),
+                ("no_proxy".into(), no_proxy.into()),
             ]
         );
         assert_eq!(
-            host_env(&env(&["PATH="]), "/h", "/bin")[1],
+            host_env(&env(&["PATH="]), "/h", "/bin", 1)[1],
             ("PATH".into(), "/bin".into())
         );
     }

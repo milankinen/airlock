@@ -2,4 +2,5 @@
 
 mod test_boot;
 mod test_daemons;
+mod test_http_proxy;
 mod test_loopback;
