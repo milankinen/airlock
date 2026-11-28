@@ -43,5 +43,5 @@ airlock refuses the backend unless the env var
 - HTTPS traffic and programs that do not use the proxy env go to the
   network directly. No network rule applies to them.
 - The uid, the gid and the hardening settings have no effect.
-- Pack install scripts expect root in a guest. On this backend they run
-  on the host. Tests use no packs or only harmless test packs.
+- The backend refuses pack installs. The install scripts expect root in
+  a guest, and on this backend they would run on the host.

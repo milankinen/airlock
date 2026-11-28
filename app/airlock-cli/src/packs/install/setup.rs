@@ -219,7 +219,8 @@ pub struct Report {
 ///  - `verbose`: Show the last log lines under the spinner
 ///
 /// Returns:
-///   The report, or an error if the boot was interrupted or failed.
+///   The report, or an error if the boot was interrupted or failed. The
+///   test VM backend refuses all installers.
 pub async fn install(
     project: Project,
     image: &OciImage,
@@ -229,6 +230,13 @@ pub async fn install(
     boot: BootOptions,
     verbose: bool,
 ) -> Result<Report, SetupError> {
+    // Install scripts expect root in a guest. The test backend runs them
+    // on the host, so it refuses them.
+    if boot.vmm.kind() == crate::settings::Vmm::Test && !installers.is_empty() {
+        return Err(SetupError::Failed(anyhow::anyhow!(
+            crate::messages::packs::TEST_VMM_NO_INSTALL
+        )));
+    }
     let log = open_log(&project);
     let mut progress = InstallProgress::new(cli::spinner(""), log, verbose);
     let vm = match Box::pin(boot_install_vm(project, image, boot)).await {

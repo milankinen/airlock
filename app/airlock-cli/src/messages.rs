@@ -2268,6 +2268,10 @@ pub mod oci {
 pub mod packs {
     //! Texts of the `packs` area.
 
+    /// Error when a pack install runs with the test VM backend.
+    pub const TEST_VMM_NO_INSTALL: &str =
+        "the VM backend `test` does not install packs: the install scripts would run on the host";
+
     use std::fmt::{Debug, Display};
 
     /// Arg error text shown when a pack has no args.
