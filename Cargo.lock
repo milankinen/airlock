@@ -86,6 +86,7 @@ dependencies = [
  "oci-client",
  "parking_lot",
  "psl",
+ "pty-process",
  "quick_cache",
  "rand 0.10.2",
  "rcgen",
