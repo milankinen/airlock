@@ -33,6 +33,12 @@ pub trait VmmBackend {
     ///   if the share server maps the owners itself.
     fn id_map(&self, container_uid: u32, container_gid: u32) -> Option<(IdMap, IdMap)>;
 
+    /// Tell if the backend boots the guest kernel and initramfs. If not, the
+    /// start does not extract them.
+    fn needs_boot_files(&self) -> bool {
+        true
+    }
+
     /// Extract the assets of the backend and boot the VM. The caller must
     /// wait until a vsock port is ready, see
     /// [`super::VmInstance::vsock_connect`].
@@ -94,6 +100,7 @@ pub fn load_backend(vmm: Vmm) -> anyhow::Result<&'static dyn VmmBackend> {
         Vmm::AppleVirt => super::apple_virt::load(),
         Vmm::CloudHypervisor => super::cloud_hypervisor::load(),
         Vmm::Libkrun => super::libkrun::load(),
+        Vmm::Test => super::test_vmm::load(),
     }
 }
 

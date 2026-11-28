@@ -7,6 +7,8 @@
 //!
 //! The `vmm` setting selects the VM backend: the Apple Virtualization
 //! framework (macOS), Cloud Hypervisor with virtiofsd (Linux) or libkrun.
+//! A test backend runs the sandbox processes on the host, for the tests of
+//! airlock only.
 
 mod apple_virt;
 mod assets;
@@ -19,13 +21,14 @@ mod file_sync;
 mod kvm_status;
 pub mod libkrun;
 pub mod mount;
+pub(crate) mod test_vmm;
 
 use std::os::unix::io::OwnedFd;
 
 use self::backend::VmHandle;
 pub use self::backend::{IdMap, VmmBackend, load_backend};
 #[cfg(target_os = "linux")]
-pub use self::kvm_status::{KvmStatus, kvm_status, require_kvm};
+pub use self::kvm_status::{KvmStatus, kvm_status};
 use crate::cli::LogLevel;
 use crate::data_dir::DataDir;
 use crate::oci::OciImage;
@@ -144,8 +147,18 @@ pub async fn start(
 ) -> anyhow::Result<(VmInstance, OwnedFd)> {
     let backend = opts.vmm;
     tracing::debug!("vm backend: {}", backend.kind());
-    let boot_files = assets::boot_files(project)?;
     let sandbox_dir = project.sandbox_dir.clone();
+    // A backend without a guest kernel gets the sandbox dir in place of the
+    // boot files. It does not read them.
+    let boot_files = if backend.needs_boot_files() {
+        assets::boot_files(project)?
+    } else {
+        assets::BootFiles {
+            kernel: sandbox_dir.clone(),
+            initramfs: sandbox_dir.clone(),
+            dir: sandbox_dir.clone(),
+        }
+    };
     let overlay_dir = sandbox_dir.join("overlay")?;
 
     let mounts = assemble_mounts(project, container_home, opts.project_share)?;

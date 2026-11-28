@@ -46,6 +46,7 @@ indicatif = { workspace = true }
 ipnet = { workspace = true }
 keyring = { workspace = true }
 libc = { workspace = true }
+pty-process = { workspace = true }
 mimalloc = { workspace = true }
 mlua = { workspace = true }
 notify = { workspace = true }

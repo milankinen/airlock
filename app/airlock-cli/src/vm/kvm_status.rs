@@ -3,8 +3,8 @@
 //! Checks if the current user can use the KVM device and tells the reason
 //! when not.
 
+use crate::messages;
 use crate::util::VerifiedPath;
-use crate::{cli, messages};
 
 /// Result of the KVM access check.
 pub enum KvmStatus {
@@ -40,25 +40,18 @@ fn kvm_status_at(path: impl AsRef<std::ffi::OsStr>) -> KvmStatus {
     }
 }
 
-/// Make sure that KVM is available. If not, show the reason and exit the
-/// process.
-pub fn require_kvm() {
+/// Check that KVM is available.
+/// Returns:
+///   Error with the reason and a hint if the user cannot use KVM.
+pub fn check_kvm() -> anyhow::Result<()> {
     match kvm_status() {
-        KvmStatus::Available => {}
+        KvmStatus::Available => Ok(()),
         KvmStatus::NotFound => {
-            cli::error!("{}", messages::vm::KVM_NOT_FOUND);
-            cli::error!("{}", messages::vm::KVM_ENABLE_HINT);
-            std::process::exit(1);
+            Err(anyhow::anyhow!(messages::vm::KVM_ENABLE_HINT).context(messages::vm::KVM_NOT_FOUND))
         }
-        KvmStatus::NoPermission => {
-            cli::error!("{}", messages::vm::KVM_NO_PERMISSION);
-            cli::error!("{}", messages::vm::KVM_PERMISSION_HINT);
-            std::process::exit(1);
-        }
-        KvmStatus::Unavailable(err) => {
-            cli::error!("{}", messages::vm::kvm_open_failed(err));
-            std::process::exit(1);
-        }
+        KvmStatus::NoPermission => Err(anyhow::anyhow!(messages::vm::KVM_PERMISSION_HINT)
+            .context(messages::vm::KVM_NO_PERMISSION)),
+        KvmStatus::Unavailable(err) => Err(anyhow::anyhow!(messages::vm::kvm_open_failed(err))),
     }
 }
 

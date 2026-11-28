@@ -17,6 +17,7 @@ pub mod sandboxes;
 pub mod services;
 pub mod sinks;
 pub mod start;
+pub mod test_vm;
 pub mod upstream;
 pub mod vault;
 

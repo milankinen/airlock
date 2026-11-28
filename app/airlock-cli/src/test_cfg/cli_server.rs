@@ -8,13 +8,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use airlock_common::cli_capnp::cli_service;
-use airlock_common::supervisor_capnp::{listen_handle, local_connector, process, supervisor};
+use airlock_common::supervisor_capnp::{process, supervisor};
 use airlock_monitor::NetworkEvent;
-use bytes::Bytes;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, mpsc, oneshot};
-use tokio::task::{AbortHandle, JoinHandle};
+use tokio::net::TcpStream;
+use tokio::sync::{broadcast, oneshot};
+use tokio::task::JoinHandle;
 
 use super::network::network_from_toml;
 use super::oci::verified_dir;
@@ -24,8 +23,6 @@ use crate::approval::MonitorSlot;
 use crate::config::config_values::PortMapping;
 use crate::context::Context;
 use crate::network::NetworkControl;
-use crate::network::io::{ChannelSink, RelayError, RpcTransport, rpc_pipe};
-use crate::network::reverse_forward::relay_stream;
 use crate::rpc::Supervisor;
 use crate::sandbox::lock::{self, HeldLock, LockKind};
 use crate::sandbox::process::client::{
@@ -41,6 +38,7 @@ use crate::sandbox::process::server::{self as cli_server, ExecDefaults, ForwardR
 use crate::sandbox::{ForwardMode, ForwardReport, Sandbox};
 use crate::util::verified_path::VerifiedPath;
 use crate::vault::{Vault, VaultStorageType};
+use crate::vm::test_vmm::loopback;
 
 /// Make a stopped sandbox in a temp dir, as the sandbox lookup finds it.
 /// Returns:
@@ -270,38 +268,17 @@ impl supervisor::Server for LoopbackGuest {
     async fn connect_to_guest_port(
         self: Rc<Self>,
         params: supervisor::ConnectToGuestPortParams,
-        mut results: supervisor::ConnectToGuestPortResults,
+        results: supervisor::ConnectToGuestPortResults,
     ) -> Result<(), capnp::Error> {
-        let params = params.get()?;
-        let stream = TcpStream::connect(("127.0.0.1", params.get_port()))
-            .await
-            .map_err(|e| capnp::Error::failed(e.to_string()))?;
-        let (host, sink) = rpc_pipe(params.get_client()?);
-        tokio::task::spawn_local(relay_stream(stream, host));
-        results.get().set_server(sink);
-        Ok(())
+        loopback::connect_to_guest_port(params, results).await
     }
 
     async fn bind_host_port(
         self: Rc<Self>,
         params: supervisor::BindHostPortParams,
-        mut results: supervisor::BindHostPortResults,
+        results: supervisor::BindHostPortResults,
     ) -> Result<(), capnp::Error> {
-        let params = params.get()?;
-        let port = params.get_port();
-        let connector = params.get_connector()?;
-        let listener = TcpListener::bind(("127.0.0.1", port))
-            .await
-            .map_err(|e| capnp::Error::failed(format!("bind 127.0.0.1:{port}: {e}")))?;
-        let task = tokio::task::spawn_local(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                tokio::task::spawn_local(guest_connection(stream, connector.clone()));
-            }
-        });
-        results
-            .get()
-            .set_handle(capnp_rpc::new_client(GuestListener(task.abort_handle())));
-        Ok(())
+        loopback::bind_host_port(params, results).await
     }
 }
 
@@ -392,37 +369,6 @@ impl process::Server for FakeProcess {
         };
         results.get().init_next().set_exit(code);
         Ok(())
-    }
-}
-
-/// Send one accepted guest connection to the host connector. A refused
-/// connect closes the stream.
-async fn guest_connection(stream: TcpStream, connector: local_connector::Client) {
-    let (tx, rx) = mpsc::channel::<Bytes>(1);
-    let error: RelayError = Rc::new(RefCell::new(None));
-    let mut req = connector.connect_request();
-    req.get()
-        .set_client(capnp_rpc::new_client(ChannelSink::new(tx, error)));
-    let Ok(response) = req.send().promise.await else {
-        return;
-    };
-    let Ok(sink) = response
-        .get()
-        .and_then(local_connector::connect_results::Reader::get_server)
-    else {
-        return;
-    };
-    relay_stream(stream, RpcTransport::new(Bytes::new(), rx, sink)).await;
-}
-
-/// Lifetime token of a fake guest listener. Its drop stops the listener.
-struct GuestListener(AbortHandle);
-
-impl listen_handle::Server for GuestListener {}
-
-impl Drop for GuestListener {
-    fn drop(&mut self) {
-        self.0.abort();
     }
 }
 

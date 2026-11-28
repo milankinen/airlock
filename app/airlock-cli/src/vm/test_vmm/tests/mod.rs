@@ -1,0 +1,3 @@
+//! End-to-end tests of the test VM backend.
+
+mod test_boot;

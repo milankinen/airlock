@@ -347,7 +347,7 @@ impl StartProject {
             allow_config_changes,
             overrides: ConfigOverrides::default(),
             auto_approve_packs: false,
-            vmm: crate::vm::load_backend(crate::settings::Vmm::HOST_DEFAULT).unwrap(),
+            vmm: crate::vm::load_backend(crate::settings::Vmm::Test).unwrap(),
         };
         eventually("sandbox lock is free", || {
             // Wait until the lock of a registered sandbox is free.
@@ -483,7 +483,7 @@ impl StartProject {
             allow_config_changes: false,
             overrides: ConfigOverrides::default(),
             auto_approve_packs: false,
-            vmm: crate::vm::load_backend(crate::settings::Vmm::HOST_DEFAULT).unwrap(),
+            vmm: crate::vm::load_backend(crate::settings::Vmm::Test).unwrap(),
         };
         block_on_local(crate::templates::create::build_template(
             &self.context,
@@ -493,6 +493,28 @@ impl StartProject {
             &options,
             replace,
         ))
+    }
+
+    /// Lock the sandbox of the project and open it with the project file
+    /// `toml`, as the sandbox process does before the boot. Call it after
+    /// a start made the sandbox.
+    /// Returns:
+    ///   The held sandbox locks and the project.
+    pub async fn open(&self, toml: &str) -> (SandboxLock, Project) {
+        let resolved = project_config(toml)
+            .resolve(&ResolveInput {
+                data_dir: &self.context.data,
+                packs: &self.packs,
+                overrides: &ConfigOverrides::default(),
+                project_root: Some(&super::oci::verified_dir(&self.project_dir())),
+                approval: crate::packs::approval::ApprovalMode::APPROVE,
+            })
+            .await
+            .unwrap();
+        let host_cwd = super::oci::verified_dir(&self.project_dir());
+        let lock = lock_sandbox(&self.context, &host_cwd).await.unwrap();
+        let project = sandbox::open(&lock, resolved.values, None, self.context.clone()).unwrap();
+        (lock, project)
     }
 
     /// The identity of the sandbox disk.

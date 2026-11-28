@@ -4228,6 +4228,22 @@ pub mod vm {
         format!("cannot open /dev/kvm: {err}")
     }
 
+    /// Error when the test VM backend starts without the test env var.
+    pub const TEST_VMM_REFUSED: &str = "the VM backend `test` is only for the tests of airlock and \
+         is not a sandbox: set AIRLOCK_INTERNAL_TESTING to use it";
+
+    /// Error when the host connects to a stopped test VM.
+    pub const TEST_VM_STOPPED: &str = "the test VM stopped";
+
+    /// Error when the host connects to a port of the test VM a second time,
+    /// or to a port that has no listener.
+    pub fn test_vm_port_used(port: u32) -> String {
+        format!("vsock port {port}: the test VM has no free connection on the port")
+    }
+
+    /// Error when the test VM backend gets a request for host MCP servers.
+    pub const TEST_VMM_NO_MCP: &str = "the VM backend `test` does not support MCP servers";
+
     /// Error when the VM does not accept a vsock connection in time.
     pub fn vsock_connect_timeout(
         port: impl Display,

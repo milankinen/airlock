@@ -387,7 +387,7 @@ impl SandboxProcess {
         let mut req = self.session.service.exec_request();
         rpc::fill_exec_request(
             req.get(),
-            capnp_rpc::new_client(ChannelStdin(RefCell::new(input))),
+            channel_stdin(input),
             None,
             request.argv,
             request.cwd,
@@ -601,6 +601,12 @@ impl McpRegistrar {
         req.get().set_host(host);
         req.send().promise.await?.get()?.get_grant()
     }
+}
+
+/// Make a process stdin that gives the bytes from `input`. It gives end of
+/// file when all senders drop.
+pub(crate) fn channel_stdin(input: mpsc::Receiver<Vec<u8>>) -> stdin::Client {
+    capnp_rpc::new_client(ChannelStdin(RefCell::new(input)))
 }
 
 /// Stdin server that gives the process the bytes from a channel. Gives end

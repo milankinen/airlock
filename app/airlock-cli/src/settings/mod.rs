@@ -55,6 +55,8 @@ pub struct Settings {
     ///  * `cloud-hypervisor` (default on Linux): Cloud Hypervisor and
     ///    virtiofsd
     ///  * `libkrun`: libkrun
+    ///  * `test`: host processes, not a sandbox. Only for the tests of
+    ///    airlock. Needs the env var `AIRLOCK_INTERNAL_TESTING`.
     ///
     /// All values parse on all hosts. The sandbox start fails if the host
     /// cannot run the backend.
@@ -72,6 +74,8 @@ pub enum Vmm {
     CloudHypervisor,
     /// libkrun.
     Libkrun,
+    /// Host processes, not a sandbox. Only for the tests of airlock.
+    Test,
 }
 
 impl Vmm {
@@ -89,6 +93,7 @@ impl Vmm {
             Self::AppleVirt => "apple-virt",
             Self::CloudHypervisor => "cloud-hypervisor",
             Self::Libkrun => "libkrun",
+            Self::Test => "test",
         }
     }
 }

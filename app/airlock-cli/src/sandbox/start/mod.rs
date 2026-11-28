@@ -74,20 +74,15 @@ impl SandboxOptions {
     }
 }
 
-/// Check that the host can run a sandbox with the VM backend `vmm`. The
-/// backend must be supported on this host. Cloud Hypervisor also needs KVM
-/// access: without it, the process exits with code 1.
+/// Check that the host can run a sandbox with the VM backend `vmm`, for
+/// example that the backend is supported and that KVM is available.
 /// Returns:
-///   Exit with code 1 if the host does not support the backend.
+///   Exit with code 1 if the host cannot run the backend.
 // Call this before anything is read or written.
 pub fn check_system_requirements(vmm: crate::settings::Vmm) -> Result<(), Exit> {
     // The sandbox process loads it again. This check fails before the
     // sandbox registers.
     crate::vm::load_backend(vmm).map_err(|e| Exit::error(1, e))?;
-    #[cfg(target_os = "linux")]
-    if vmm == crate::settings::Vmm::CloudHypervisor {
-        crate::vm::require_kvm();
-    }
     Ok(())
 }
 

@@ -15,7 +15,7 @@ pub mod hosted;
 pub mod io;
 pub mod machine;
 pub mod report;
-mod session;
+pub(crate) mod session;
 mod tasks;
 
 use crate::oci::{self, OciImage};

@@ -16,12 +16,12 @@ use super::backend::VmmBackend;
 
 /// Load the Cloud Hypervisor backend.
 /// Returns:
-///   The backend, or error if the host is not Linux.
-// All loaders have the same signature, also when they cannot fail.
-#[allow(clippy::unnecessary_wraps)]
+///   The backend, or error if the host is not Linux or the user cannot use
+///   KVM.
 pub fn load() -> anyhow::Result<&'static dyn VmmBackend> {
     #[cfg(target_os = "linux")]
     {
+        super::kvm_status::check_kvm()?;
         Ok(&cloud_hypervisor::CloudHypervisor)
     }
     #[cfg(not(target_os = "linux"))]
