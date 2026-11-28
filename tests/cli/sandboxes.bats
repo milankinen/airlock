@@ -3,7 +3,7 @@
 load helpers
 
 # The sandboxes command: list, details and removal. A sandbox needs a
-# start, so the helpers make it with a start that stops at the image pull.
+# start, so the helpers make it with a start on the VM backend `test`.
 
 setup() {
     setup_temp_dir

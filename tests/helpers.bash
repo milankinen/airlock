@@ -51,9 +51,14 @@ setup() {
     setup_temp_dir
 }
 
-# Remove the temp and data home directories of the test, unless
+# Remove the temp, test home and data home directories of the test, unless
 # AIRLOCK_TEST_KEEP=1.
 teardown() {
+    if [[ -n "${TEST_TEMP_DIR:-}" && -d "$TEST_TEMP_DIR.home" ]]; then
+        if [[ "${AIRLOCK_TEST_KEEP:-}" != "1" ]]; then
+            rm -rf "$TEST_TEMP_DIR.home"
+        fi
+    fi
     if [[ -n "${TEST_DATA_HOME:-}" && -d "${TEST_DATA_HOME:-}" ]]; then
         if [[ "${AIRLOCK_TEST_KEEP:-}" != "1" ]]; then
             rm -rf "$TEST_DATA_HOME"
@@ -71,14 +76,16 @@ teardown() {
 # Run airlock with HOME set to $TEST_HOME or the temp directory, so that it
 # does not read ~/.airlock of the real home. XDG_DATA_HOME is set to
 # $TEST_DATA_HOME or $FILE_DATA_HOME, so that it does not use the real
-# airlock data directory. Color output and backtraces are off. Stdin is
-# /dev/null, so there is no terminal.
+# airlock data directory. AIRLOCK_INTERNAL_TESTING is set only after
+# use_test_vmm. Color output and backtraces are off. Stdin is /dev/null, so
+# there is no terminal.
 # Sets $status, $output and $lines, as the bats "run" command does.
 
 run_airlock() {
     local _home="${TEST_HOME:-${TEST_TEMP_DIR:-$FILE_TEMP_DIR}}"
     local _output
     _output="$(env XDG_DATA_HOME="${TEST_DATA_HOME:-$FILE_DATA_HOME}" \
+        AIRLOCK_INTERNAL_TESTING="${TEST_VMM:-}" \
         NO_COLOR=1 \
         HOME="$_home" \
         RUST_BACKTRACE=0 \
@@ -99,6 +106,25 @@ data_dir() {
     else
         echo "${TEST_DATA_HOME:-$FILE_DATA_HOME}/airlock"
     fi
+}
+
+# Use the VM backend `test` in the next airlock runs of the test. It runs
+# the sandbox processes as host processes, so a start needs no KVM and no
+# VM. It is NOT a sandbox: give it no packs or only harmless test packs,
+# because their install scripts run on the host.
+# Sets $TEST_HOME to a new home next to the project, with the backend and
+# the current data directory in its settings. The home must not be the
+# project directory or in it, else start refuses the project. Sets
+# $TEST_VMM, so that run_airlock sets AIRLOCK_INTERNAL_TESTING.
+use_test_vmm() {
+    local data
+    # Get the data directory before the change of home. On macOS it is in
+    # the home.
+    data="$(data_dir)"
+    TEST_HOME="$TEST_TEMP_DIR.home"
+    TEST_VMM=1
+    mkdir -p "$TEST_HOME/.airlock"
+    printf 'vmm = "test"\ndata_dir = "%s"\n' "$data" >"$TEST_HOME/.airlock/settings.toml"
 }
 
 # -- Assertions --
@@ -176,18 +202,10 @@ write_local_config() {
 # -- Sandbox state helpers --
 #
 # All sandboxes are in the data directory, and the registry maps each project
-# to its sandbox. Only "airlock start" makes a registry entry. A failed first
-# start removes a new sandbox, but it keeps a sandbox that it imported from
-# the project directory. Thus these helpers make an old project sandbox and
-# run start with an image that does not exist, looked up in docker only.
-# Start imports and registers the sandbox and stops at the image step
-# without network access, so no VM boots. Then the helpers write the record
-# files into the sandbox directory.
-
-# True if the host can run a VM: not Linux, or Linux with /dev/kvm access.
-has_kvm_or_not_linux() {
-    [[ "$(uname)" != "Linux" ]] || [[ -r /dev/kvm ]]
-}
+# to its sandbox. Only "airlock start" makes a registry entry. Thus these
+# helpers run start with the VM backend `test` and a cached fake image, so
+# that no VM boots and no network is necessary. Then the helpers write the
+# record files into the sandbox directory.
 
 # Digest of the fake image that cache_test_image writes.
 TEST_IMAGE_DIGEST="sha256:$(printf '0%.0s' {1..63})1"
@@ -209,10 +227,10 @@ cache_test_image() {
 
 # Make the sandbox of the current project, with no disk, and set $BOX_DIR to
 # its directory. Keep the sandbox if it exists. Keep airlock.toml of the
-# project. Skip the test when the host has no KVM, because start checks KVM
-# on Linux.
+# project. The start uses the VM backend `test` and the home of
+# use_test_vmm. The home and the user config of the test stay as they are
+# for the next runs.
 make_box() {
-    has_kvm_or_not_linux || skip "no KVM access"
     run_airlock sandboxes info --json
     if [[ "$status" -ne 0 ]]; then
         local saved=""
@@ -220,21 +238,21 @@ make_box() {
             saved="$(mktemp "$TEST_TEMP_DIR/config.XXXXXX")"
             mv airlock.toml "$saved"
         fi
-        # The cached image lets start make the disk with no network. The
-        # missing mount source then stops start before the VM boots. A
-        # sandbox with a disk stays after a failed start.
+        # The cached image lets start run with no network. The config has
+        # no packs, so no install script runs on the host.
         cache_test_image
         write_config "[vm]
-image = \"$TEST_IMAGE\"
-
-[mounts.stop]
-source = \"$TEST_TEMP_DIR/no-such-dir\"
-target = \"/stop\""
-        run_airlock --quiet start --yes --allow-configuration-changes
+image = \"$TEST_IMAGE\""
+        # Local copies keep the change of home and backend in this
+        # function. run_airlock sees them.
+        local TEST_HOME="${TEST_HOME:-}" TEST_VMM="${TEST_VMM:-}"
+        use_test_vmm
+        run_airlock --quiet start --yes -- true
         rm -f airlock.toml
         if [[ -n "$saved" ]]; then
             mv "$saved" airlock.toml
         fi
+        assert_success || return 1
         run_airlock sandboxes info --json
         assert_success || return 1
         BOX_DIR="$(sed -n 's/^ *"dir": "\(.*\)",$/\1/p' <<<"$output")"

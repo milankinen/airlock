@@ -4,7 +4,8 @@ load helpers
 
 # The start command up to the image pull: config checks, pack changes and
 # install state. Most tests use an image that does not exist, so start
-# stops at the image pull and no VM boots.
+# stops at the image pull and no VM boots. Tests with packs must stop
+# there: the VM backend `test` runs install scripts on the host.
 
 # A config with an image that does not exist. The lookup is in docker only,
 # so start stops at the image step without network access.
@@ -12,13 +13,15 @@ BAD_IMAGE='[vm.image]
 name = "airlock-test.invalid/no-such-image:1"
 resolution = "docker"'
 
-# Skip each test when KVM is not available, except the tests that stop
-# before the KVM check.
+# Use the VM backend `test` in each test, so that start needs no KVM. The
+# KVM test uses the default backend. The data directory test sets its data
+# directory through XDG_DATA_HOME, and the settings of the test home would
+# override it. It stops before the backend check.
 setup() {
     setup_temp_dir
     if [[ "$BATS_TEST_DESCRIPTION" != *"without KVM"* &&
         "$BATS_TEST_DESCRIPTION" != *"too long data directory"* ]]; then
-        has_kvm_or_not_linux || skip "no KVM access"
+        use_test_vmm
     fi
 }
 
@@ -99,6 +102,18 @@ codex = { version = 1, auth = "api-key" }' ]]
     assert_output_contains "KVM not available"
 }
 
+# Test that start refuses the VM backend `test` when the test env var is
+# not set, because the backend is not a sandbox.
+#   1. Set the backend `test` and remove the test env var
+#   2. Run start and check exit code 1 and the message
+@test "start with test backend and without test env var fails" {
+    TEST_VMM=""
+    write_config '[vm]'
+    run_airlock start
+    assert_failure 1
+    assert_output_contains "the VM backend \`test\` is only for the tests of airlock and is not a sandbox: set AIRLOCK_INTERNAL_TESTING to use it"
+}
+
 # Test that start refuses a data directory that is too long for the VM
 # sockets on Linux. Without the check, the boot fails later without a
 # clear reason.
@@ -119,16 +134,21 @@ codex = { version = 1, auth = "api-key" }' ]]
 }
 
 # Test that --network replaces the network policy of the config.
-#   1. Write a config with deny-by-default
-#   2. Run start --verbose --network allow-always
+#   1. Write a config with the cached test image and deny-by-default
+#   2. Run start --verbose --network allow-always with the command `true`
 #   3. Check that the rules summary shows allow-always
 @test "start --network overrides config policy in verbose rules summary" {
-    write_config '[network]
-policy = "deny-by-default"
+    cache_test_image
+    write_config "[vm]
+image = \"$TEST_IMAGE\"
+
+[network]
+policy = \"deny-by-default\"
 
 [network.rules.example]
-allow = ["example.com:443"]'
-    run_airlock start --verbose --network allow-always
+allow = [\"example.com:443\"]"
+    run_airlock start --verbose --network allow-always -- true
+    assert_success
     assert_output_not_contains "config error"
     assert_output_contains "(policy: allow-always)"
 }
@@ -172,9 +192,9 @@ python = { version = $version }"
 }
 
 # Test that packs on a new sandbox need no question, so start continues
-# without a terminal. The CLI tests have no VM, so the run stops at the
-# image pull. The VM tests check the install. A failed first start
-# removes its new sandbox.
+# without a terminal. The run stops at the image pull, so no install
+# script runs on the host. The VM tests check the install. A failed first
+# start removes its new sandbox.
 #   1. Write a config with a pack and make no disk
 #   2. Run start
 #   3. Check that there is no question and that the sandbox prepare starts
