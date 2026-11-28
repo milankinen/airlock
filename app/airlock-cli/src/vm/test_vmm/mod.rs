@@ -9,11 +9,13 @@
 //!
 //! The fake guest supports:
 //!  * processes with a terminal or with pipes, signals and kill
+//!  * daemons with restarts and graceful stop, and their log files
 //!
 //! It ignores mounts, image layers, caches, the disk, the CA cert and the
 //! host bridges (clipboard, browser, MCP).
 
 mod backend;
+mod daemons;
 mod guest;
 pub(crate) mod loopback;
 mod spawn;

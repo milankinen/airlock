@@ -5,7 +5,7 @@
 //! host programs on the path. The guest loopback is the host loopback.
 //! Calls for features that need a VM do nothing or fail.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::os::unix::io::{FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
@@ -17,6 +17,7 @@ use capnp_rpc::{RpcSystem, rpc_twoparty_capnp, twoparty};
 use futures::AsyncReadExt;
 use tokio::task::AbortHandle;
 
+use super::daemons::{self, DaemonSet};
 use super::loopback;
 use super::spawn::{self, Command, Groups};
 use crate::messages;
@@ -51,8 +52,10 @@ pub(super) fn start(
     let guest = Guest {
         _network: network,
         home: home.to_string(),
+        daemon_logs: sandbox_dir.join("process/daemons")?,
         groups,
         booted: Cell::new(false),
+        daemons: RefCell::default(),
     };
     let client: supervisor::Client = capnp_rpc::new_client(guest);
     let supervisor_rpc = RpcSystem::new(
@@ -93,8 +96,12 @@ struct Guest {
     home: String,
     /// Record of the process groups.
     groups: Rc<Groups>,
+    /// Dir of the daemon log dirs.
+    daemon_logs: VerifiedPath,
     /// `true` after the boot.
     booted: Cell<bool>,
+    /// Daemons from the boot.
+    daemons: RefCell<DaemonSet>,
 }
 
 impl Guest {
@@ -148,12 +155,21 @@ fn texts(list: capnp::text_list::Reader<'_>) -> Result<Vec<String>, capnp::Error
 impl supervisor::Server for Guest {
     async fn boot(
         self: Rc<Self>,
-        _params: supervisor::BootParams,
+        params: supervisor::BootParams,
         _results: supervisor::BootResults,
     ) -> Result<(), capnp::Error> {
         if self.booted.replace(true) {
             return Err(capnp::Error::failed("boot was already called".into()));
         }
+        let daemons = params
+            .get()?
+            .get_daemons()?
+            .iter()
+            .map(|d| daemons::parse(d, |env| self.host_env(env)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let set = DaemonSet::start(daemons, &self.daemon_logs, &self.groups)
+            .map_err(|e| capnp::Error::failed(format!("{e:#}")))?;
+        *self.daemons.borrow_mut() = set;
         Ok(())
     }
 
@@ -224,7 +240,8 @@ impl supervisor::Server for Guest {
         _params: supervisor::PollDaemonsParams,
         mut results: supervisor::PollDaemonsResults,
     ) -> Result<(), capnp::Error> {
-        results.get().init_states(0);
+        let daemons = self.daemons.borrow();
+        daemons.write_states(results.get().init_states(daemons.len()));
         Ok(())
     }
 
@@ -233,6 +250,7 @@ impl supervisor::Server for Guest {
         _params: supervisor::ShutdownDaemonsParams,
         _results: supervisor::ShutdownDaemonsResults,
     ) -> Result<(), capnp::Error> {
+        self.daemons.borrow().shutdown();
         Ok(())
     }
 

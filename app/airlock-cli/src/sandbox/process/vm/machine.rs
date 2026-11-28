@@ -89,6 +89,12 @@ impl Vm {
         }
     }
 
+    /// Get the supervisor client of the VM.
+    #[cfg(test)]
+    pub fn supervisor(&self) -> &rpc::Supervisor {
+        &self.supervisor
+    }
+
     /// Get the guest loopback network, for services that forward host ports
     /// to it.
     pub fn guest_network(&self) -> GuestNetwork {

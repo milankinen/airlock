@@ -69,8 +69,6 @@ pub(super) enum StdFiles {
     /// Pipes to the fake guest.
     Pipes,
     /// No input, and the output to the given files.
-    // TODO: daemons use it (phase 2).
-    #[allow(dead_code)]
     Logs {
         /// File for stdout.
         stdout: std::fs::File,
