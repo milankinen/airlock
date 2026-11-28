@@ -56,6 +56,9 @@ later moves to something else.
 If a local Docker image carries the same tag but isn't that exact image,
 airlock ignores it and pulls the pinned one instead.
 
+If the image cache already has the pinned image, a new sandbox uses it
+without a network request.
+
 ## Pull policy
 
 `pull-policy` controls how often airlock checks whether the image has changed:

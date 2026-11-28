@@ -254,3 +254,51 @@ fn stored_digest_is_pinned_only_for_if_not_present_tag_with_registry_source() {
     assert!(stored_pin(&tag, None).is_none());
     assert!(stored_pin(&tag, Some("sha256:short")).is_none());
 }
+
+/// Test that a new sandbox takes an image with a pinned digest from the
+/// cache without a network request, and that a different stored digest
+/// still goes to the resolve. Offline starts and test setups need this.
+///   1. Cache an image with one layer under its digest
+///   2. Prepare a new sandbox with `<name>@<digest>` of an unknown host and
+///      check that the sandbox links to the cached image
+///   3. Link a second sandbox to an other image, prepare it with the same
+///      pinned reference, and check that the resolve fails on the host
+#[test]
+fn pinned_digest_in_cache_is_used_without_resolve() {
+    let tmp = temp_dir();
+    let data_dir = &data_dir_at(tmp.path());
+    let digest = format!("sha256:{}", "b".repeat(64));
+    let cached = image(&digest, vec![small_layer(data_dir, "sha256:L1")]);
+    write_cached_image(data_dir, &digest, &cached).unwrap();
+    let image_cfg = ImageRef {
+        resolution: Resolution::Registry,
+        ..ImageRef::auto(format!("airlock-test.invalid/none@{digest}"))
+    };
+    let vault = Vault::for_storage_type(crate::vault::VaultStorageType::Disabled);
+    let sandbox = |name: &str| {
+        let dir = data_dir.sandboxes.join(name).unwrap();
+        std::fs::create_dir_all(real(&dir)).unwrap();
+        dir
+    };
+    let prepare_box = |dir: &VerifiedPath| {
+        airlock_test_utils::block_on_local(prepare(
+            data_dir,
+            dir,
+            &image_cfg,
+            &vault,
+            OnImageChange::Refuse,
+        ))
+    };
+
+    let new = sandbox("new");
+    let prepared = prepare_box(&new).unwrap();
+    assert_eq!(prepared.image.image_id, digest);
+    assert_eq!(prepared.change, ImageChange::Unchanged);
+    let linked = read_ready_image(data_dir, &new.join("image").unwrap()).unwrap();
+    assert_eq!(linked.image_id, digest);
+
+    let changed = sandbox("changed");
+    let other = image("sha256:other", vec![small_layer(data_dir, "sha256:L2")]);
+    ensure_image_hardlink(data_dir, &changed.join("image").unwrap(), &other).unwrap();
+    assert!(prepare_box(&changed).is_err());
+}

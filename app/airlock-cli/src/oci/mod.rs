@@ -186,14 +186,29 @@ pub async fn prepare(
         pin: None,
     };
 
+    // Read only the stored digest (if any) for change detection. An
+    // imported sandbox without an image link has the digest in the marker.
+    let stored_digest = read_image_json(&sandbox_image)
+        .and_then(|json| stored_image_id(json.as_bytes()))
+        .or_else(|| read_import_marker(sandbox_dir));
+
     // The cached image of this sandbox. Set only if it is complete on disk
     // and its name is still the configured image name, or its digest is
     // the pinned digest. Sandboxes share the cache entry, and a different
     // name can be in it. A pinned digest names one image, thus the name
-    // is not necessary then. A sandbox from a template uses this.
+    // is not necessary then. A sandbox from a template uses this. A
+    // sandbox without the image link also takes a pinned image from the
+    // cache. A different stored digest is an image change: the resolve
+    // below asks about it.
     let pinned = image_cfg.pinned_digest();
     let cached = read_ready_image(data_dir, &sandbox_image)
-        .filter(|img| img.name == *image_name || pinned == Some(img.image_id.as_str()));
+        .filter(|img| img.name == *image_name || pinned == Some(img.image_id.as_str()))
+        .or_else(|| {
+            let digest =
+                pinned.filter(|d| stored_digest.as_deref().is_none_or(|s| s.trim() == *d))?;
+            let path = cache::image_path(data_dir, digest).ok()?;
+            read_ready_image(data_dir, &path).filter(|img| img.image_id == digest)
+        });
 
     // Fast path: use the cached image and skip the network request that
     // resolves the tag to a digest.
@@ -203,18 +218,11 @@ pub async fn prepare(
     // the fast path: it names one immutable image, so a matching name means
     // a matching digest and there is nothing to detect.
     if let Some(img) = cached.clone()
-        && (image_cfg.pull_policy == PullPolicy::IfNotPresent
-            || image_cfg.pinned_digest().is_some())
+        && (image_cfg.pull_policy == PullPolicy::IfNotPresent || pinned.is_some())
     {
         tracing::debug!("image cache hit for {image_name}");
         return use_cached_image(data_dir, sandbox_dir, &sandbox_image, img).map(unchanged);
     }
-
-    // Read only the stored digest (if any) for change detection. An
-    // imported sandbox without an image link has the digest in the marker.
-    let stored_digest = read_image_json(&sandbox_image)
-        .and_then(|json| stored_image_id(json.as_bytes()))
-        .or_else(|| read_import_marker(sandbox_dir));
 
     let registry_host: String = image_name
         .parse::<oci_client::Reference>()
