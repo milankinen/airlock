@@ -95,6 +95,7 @@ holds:
   image                          # hard link to images/<digest> JSON
   airlock.log                    # tracing log of the last runs
   installs.log                   # output of the last install boot
+  process/                       # (test backend) home dir and daemon logs
 ```
 
 The sandbox directory is never in the project. The sandbox guest cannot
