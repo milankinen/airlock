@@ -43,6 +43,7 @@
     - [Custom kernel](./advanced/custom-kernel.md)
 - [Technical implementation](./technical.md)
     - [Virtualization](./technical/virtualization.md)
+    - [Test backend](./technical/test-backend.md)
     - [RPC protocol](./technical/rpc.md)
     - [VM init](./technical/vm-init.md)
     - [Container execution](./technical/container-execution.md)

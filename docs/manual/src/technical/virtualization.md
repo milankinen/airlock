@@ -7,9 +7,11 @@ The `vmm` setting in `~/.airlock/settings.toml` selects the VM backend:
 | `apple-virt`       | Apple Virtualization framework  | macOS      |
 | `cloud-hypervisor` | Cloud Hypervisor and KVM        | Linux      |
 | `libkrun`          | libkrun                         | -          |
+| `test`             | Host processes, not a sandbox   | -          |
 
 If the host cannot run the selected backend, the sandbox start stops
-with an error.
+with an error. The `test` backend is only for the tests of airlock. See
+[Test backend](./test-backend.md).
 
 ## macOS: Apple Virtualization framework
 
