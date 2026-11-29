@@ -19,6 +19,7 @@ use futures::AsyncReadExt;
 
 use super::init::{LogOpts, Mode, Ready};
 use super::launch::{LaunchRequest, SandboxProcessChild, sandbox_process_program, spawn_program};
+use super::shell_env::HostShell;
 use super::vm::machine::SHUTDOWN_TIMEOUT;
 use crate::cli::LogLevel;
 use crate::sandbox::lock::{self, HeldLock, LockKind};
@@ -113,6 +114,10 @@ pub struct LaunchOpts {
     pub quiet: bool,
     /// What the sandbox process does in its init.
     pub mode: Mode,
+    /// Shell of the user. If set, the sandbox process gets the environment
+    /// of this shell in the project dir, in place of the environment of
+    /// this process.
+    pub host_shell: Option<HostShell>,
 }
 
 impl LaunchOpts {
@@ -133,6 +138,7 @@ impl LaunchOpts {
             verbose: false,
             quiet: true,
             mode,
+            host_shell: None,
         }
     }
 
@@ -215,15 +221,23 @@ impl Launcher for ProcessLauncher {
         startup: HeldLock,
         connect: impl AsyncFnOnce(&Session) -> anyhow::Result<T>,
     ) -> anyhow::Result<(Session, StartedProcess, T)> {
+        // A project that fails the path check fails in the sandbox process
+        // too. Its sandbox dir is then a safe directory.
+        let cwd = sandbox
+            .sandbox
+            .project()
+            .unwrap_or(&sandbox.sandbox.dir)
+            .clone();
+        // Only a start needs the environment. Thus the shell runs only
+        // here, and not for a sandbox that runs.
+        let env = match &self.opts.host_shell {
+            Some(shell) => Some(Box::pin(super::shell_env::capture(shell, &cwd)).await?),
+            None => None,
+        };
         let request = LaunchRequest {
             sandbox_id: sandbox.sandbox.id.clone(),
-            // A project that fails the path check fails in the sandbox
-            // process too. Its sandbox dir is then a safe directory.
-            cwd: sandbox
-                .sandbox
-                .project()
-                .unwrap_or(&sandbox.sandbox.dir)
-                .clone(),
+            cwd,
+            env,
             log: self.opts.log_opts(),
             mode: self.opts.mode.clone(),
             // The standard output of `acp` is its protocol.

@@ -47,6 +47,9 @@ pub struct LaunchRequest {
     /// The pack configs of the start work then see the same directory as
     /// the user.
     pub cwd: VerifiedPath,
+    /// Full environment of the sandbox process. With `None`, the sandbox
+    /// process gets the environment of this process.
+    pub env: Option<super::shell_env::ShellEnv>,
     /// Log and output options.
     pub log: LogOpts,
     /// What the sandbox process does in its init.
@@ -172,6 +175,9 @@ pub(crate) async fn spawn_program<T>(
     cmd.args(args)
         .arg(init_fd.to_string())
         .current_dir(request.cwd.to_path()?);
+    if let Some(env) = &request.env {
+        cmd.env_clear().envs(env.iter().map(|(k, v)| (k, v)));
+    }
     if request.capture_output {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())

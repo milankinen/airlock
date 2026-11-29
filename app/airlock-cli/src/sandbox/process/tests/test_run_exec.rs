@@ -43,6 +43,7 @@ fn exec_starts_only_prepared_sandbox_and_gives_exit_code_of_failed_start() {
             verbose: false,
             quiet: true,
             mode: Mode::Exec,
+            host_shell: None,
         };
         let args: Vec<OsString> = vec!["-c".into(), ABORTED_SANDBOX_PROCESS.into(), "bash".into()];
         let launcher =

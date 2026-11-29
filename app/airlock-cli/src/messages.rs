@@ -1630,6 +1630,30 @@ pub mod sandbox_process {
     }
 }
 
+pub mod shell_env {
+    //! Texts of the `shell_env` area: the environment of the user's shell
+    //! for a sandbox that `airlock acp --host-shell-env` starts.
+
+    use std::fmt::Display;
+
+    /// Error when the shell of the user does not start.
+    pub fn start_failed(shell: impl Display, err: impl Display) -> String {
+        format!("cannot start the shell '{shell}' to get the host environment: {err}")
+    }
+
+    /// Error when the shell stops before it gives its environment.
+    pub fn no_env(shell: impl Display) -> String {
+        format!(
+            "the shell '{shell}' did not give its environment. The shell must accept '-l -i -c <command>'"
+        )
+    }
+
+    /// Error when the shell does not give its environment in time.
+    pub fn timeout(shell: impl Display, secs: impl Display) -> String {
+        format!("the shell '{shell}' did not give its environment in {secs} seconds")
+    }
+}
+
 pub mod mcp {
     //! Texts of the `mcp` area.
 

@@ -14,6 +14,7 @@ mod test_client_features;
 mod test_deferred_start;
 mod test_failed_session_request;
 mod test_handshake_failure;
+mod test_host_shell_env;
 mod test_mcp_lifecycle;
 mod test_mcp_remote_bridge;
 mod test_mcp_rewrite;

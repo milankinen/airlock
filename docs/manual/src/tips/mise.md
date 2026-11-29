@@ -104,3 +104,7 @@ INTERNAL_API_KEY = "${INTERNAL_API_KEY}"
 This keeps secrets out of version control entirely — they live in a local
 file on each developer's machine. mise loads them, and airlock forwards
 them into the sandbox.
+
+An editor that starts `airlock acp` does not activate mise. Use
+[`--host-shell-env`](editor-acp.md#host-shell-environment) to start the
+sandbox with the environment of your shell.

@@ -194,7 +194,37 @@ airlock serves them from the host and the agent connects to them through
 | `--follow-git-worktree`      | In a [git worktree](../usage/running-commands.md#git-worktrees), also use the sandbox of the main repository |
 | `-e KEY=VALUE`               | Set an environment variable for the agent, as in `airlock exec` |
 | `-l`, `--login`              | Start the agent in a login shell, as in `airlock exec`    |
+| `--host-shell-env`           | Start a stopped sandbox with the [environment of your shell](#host-shell-environment) |
 | `--log-level <level>`        | Set the level of the log file. The default is `info`      |
+
+## Host shell environment
+
+The editor starts `airlock acp` with the environment of the editor, not
+of your shell. Thus the `${VAR}` references of the config do not get
+the variables that your shell startup files set, for example with
+[mise](mise.md#loading-secrets-per-task).
+
+`--host-shell-env` starts a stopped sandbox with the environment of
+your shell:
+
+1. airlock starts `$SHELL -l -i -c` in the project directory. If
+   `SHELL` is not set, airlock uses the login shell of your user
+   account.
+2. The shell reads its startup files, for example `~/.zshrc`. Tools
+   that the shell activates, such as mise, set the variables of the
+   project.
+3. The sandbox starts with the environment of the shell.
+
+```json
+"args": ["acp", "--host-shell-env", "claude-agent-acp"]
+```
+
+A sandbox that runs already keeps its environment. The shell must give
+its environment in 30 seconds, else the session request gets an error.
+
+> [!WARNING]
+> The shell runs your startup files each time that `airlock acp` starts
+> a sandbox. Make sure that they do not wait for input.
 
 ## Agent login
 

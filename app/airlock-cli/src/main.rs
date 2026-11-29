@@ -56,6 +56,10 @@ async fn main() {
     if cli::cmd_internal::is_vmm_libkrun() {
         vm::libkrun::vmm_main();
     }
+    // The user's shell reads this output. It must have no other text.
+    if cli::cmd_internal::is_shell_env() {
+        std::process::exit(sandbox::write_shell_env());
+    }
 
     // Do this before any thread starts or reads the environment.
     diagnostics::disable_release_backtraces();

@@ -50,7 +50,7 @@ use crate::cli::LogLevel;
 use crate::context::Context;
 use crate::rpc::ProcessEvent;
 use crate::runtime::SignalStream;
-use crate::sandbox::{McpRegistrar, NoticeReader};
+use crate::sandbox::{HostShell, McpRegistrar, NoticeReader};
 
 /// Name of the proxy log file in the data dir.
 pub const LOG_FILE: &str = "acp.log";
@@ -96,6 +96,9 @@ pub struct Options {
     pub proxy_mcp_servers: bool,
     /// Log level of a sandbox process that the proxy starts.
     pub log_level: LogLevel,
+    /// Shell of the user. If set, a sandbox process that the proxy starts
+    /// gets the environment of this shell in the project dir.
+    pub host_shell: Option<HostShell>,
     /// Agent feature names that the handshake reply offers.
     pub agent_capabilities: Vec<String>,
 }
@@ -197,6 +200,7 @@ pub async fn run(context: &Context, options: Options) -> anyhow::Result<i32> {
         follow_git_worktree: options.follow_git_worktree,
         env: options.env,
         log_level: options.log_level,
+        host_shell: options.host_shell,
         #[cfg(test)]
         launcher: None,
     };

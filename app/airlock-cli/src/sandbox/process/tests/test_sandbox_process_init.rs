@@ -43,6 +43,7 @@ fn request(dir: &VerifiedPath, capture_output: bool) -> LaunchRequest {
     LaunchRequest {
         sandbox_id: "abc".into(),
         cwd: dir.clone(),
+        env: None,
         log: LogOpts {
             log_level: LogLevel::Debug,
             verbose: false,

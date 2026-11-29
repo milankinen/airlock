@@ -52,6 +52,7 @@ fn sandbox_process_failure_reply_has_captured_output() {
         verbose: false,
         quiet: true,
         mode: Mode::Acp,
+        host_shell: None,
     };
     let args: Vec<OsString> = vec!["-c".into(), FAILING_SANDBOX_PROCESS.into(), "bash".into()];
     let process_launcher =
@@ -61,6 +62,7 @@ fn sandbox_process_failure_reply_has_captured_output() {
         follow_git_worktree: false,
         env: vec![],
         log_level: LogLevel::Info,
+        host_shell: None,
         launcher: Some(process_launcher),
     };
 

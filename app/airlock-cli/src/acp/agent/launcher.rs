@@ -14,7 +14,7 @@ use crate::acp::{AgentProcess, AgentProcessLauncher, Location, NoSandbox};
 use crate::cli::LogLevel;
 use crate::context::Context;
 use crate::rpc;
-use crate::sandbox::{self, ExecRequest, FindOpts, Run, Sandbox, SandboxProcess};
+use crate::sandbox::{self, ExecRequest, FindOpts, HostShell, Run, Sandbox, SandboxProcess};
 use crate::util::verified_path::VerifiedPath;
 
 /// Launches the agent process in the sandbox of the session dir.
@@ -27,6 +27,9 @@ pub struct SandboxProcessLauncher {
     pub env: Vec<String>,
     /// Log level of a sandbox process that a launch starts.
     pub log_level: LogLevel,
+    /// Shell of the user. If set, a sandbox process that a launch starts
+    /// gets the environment of this shell in the project dir.
+    pub host_shell: Option<HostShell>,
     /// Starts the sandbox process in place of this airlock binary.
     #[cfg(test)]
     pub launcher: Option<sandbox::process::client::ProcessLauncher>,
@@ -56,6 +59,7 @@ impl SandboxProcessLauncher {
     async fn run(&self, sandbox: Sandbox) -> anyhow::Result<SandboxProcess> {
         let run = Run::Acp {
             log_level: self.log_level,
+            host_shell: self.host_shell.clone(),
         };
         #[cfg(test)]
         if let Some(launcher) = &self.launcher {

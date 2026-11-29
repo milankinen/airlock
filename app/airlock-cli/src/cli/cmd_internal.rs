@@ -2,7 +2,8 @@
 //!
 //! Only airlock starts these commands. `vmm` runs the sandbox process of
 //! one sandbox. Its parent gives it the init socket and the held sandbox
-//! locks. `vm-libkrun` runs the libkrun VM of one sandbox.
+//! locks. `vm-libkrun` runs the libkrun VM of one sandbox. `shell-env`
+//! writes its environment for the user's shell that reads it.
 
 use clap::{Args, Subcommand};
 
@@ -26,6 +27,19 @@ pub enum InternalCommand {
     #[cfg(vm_libkrun)]
     #[command(name = VMM_LIBKRUN_ARGS[1])]
     VmmLibkrun,
+    /// Write the environment of this process between markers
+    #[command(name = SHELL_ENV_ARGS[1])]
+    ShellEnv,
+}
+
+/// Arguments that write the environment for the user's shell.
+pub const SHELL_ENV_ARGS: [&str; 2] = ["internal", "shell-env"];
+
+/// Check if the arguments of this process ask for the environment output.
+/// `main` checks this before the argument parse: the output must have no
+/// other text, and the command needs no context.
+pub fn is_shell_env() -> bool {
+    std::env::args_os().skip(1).eq(SHELL_ENV_ARGS)
 }
 
 /// Arguments that start the sandbox process.
@@ -61,5 +75,7 @@ pub async fn main(args: InternalArgs, context: Context) -> i32 {
         // `main` normally starts it earlier. This arm is for completeness.
         #[cfg(vm_libkrun)]
         InternalCommand::VmmLibkrun => crate::vm::libkrun::vmm_main(),
+        // `main` normally runs it earlier. This arm is for completeness.
+        InternalCommand::ShellEnv => sandbox::write_shell_env(),
     }
 }

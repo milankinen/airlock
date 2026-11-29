@@ -11,7 +11,7 @@
 //! Contains also the sandbox process itself: the init protocol with its
 //! parent, the server for the clients, and the VM runtime.
 
-submodules!(attach, child, client, forward, launch, server);
+submodules!(attach, child, client, forward, launch, server, shell_env);
 submodules!(pub(super) init, vm);
 
 #[cfg(test)]
@@ -28,6 +28,7 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 pub use self::child::run as run_sandbox_process;
+pub use self::shell_env::{HostShell, write_env as write_shell_env};
 use self::client::{Located, Session, StartedProcess};
 pub use self::forward::{ForwardMode, ForwardReport};
 use self::init::{Mode, StartArgs};
@@ -63,6 +64,9 @@ pub enum Run {
     Acp {
         /// Log level of a sandbox process that this run starts.
         log_level: LogLevel,
+        /// Shell of the user. If set, a sandbox process that this run
+        /// starts gets the environment of this shell in the project dir.
+        host_shell: Option<HostShell>,
     },
     /// `airlock start`: start the sandbox. Fails if the sandbox runs.
     Start {
@@ -82,7 +86,13 @@ impl Run {
     fn launch_opts(&self) -> client::LaunchOpts {
         match self {
             Self::Exec => client::LaunchOpts::for_client(LogLevel::Info, Mode::Exec),
-            Self::Acp { log_level } => client::LaunchOpts::for_client(*log_level, Mode::Acp),
+            Self::Acp {
+                log_level,
+                host_shell,
+            } => client::LaunchOpts {
+                host_shell: host_shell.clone(),
+                ..client::LaunchOpts::for_client(*log_level, Mode::Acp)
+            },
             Self::Start {
                 args,
                 log_level,
@@ -93,6 +103,7 @@ impl Run {
                 verbose: *verbose,
                 quiet: cli::is_silent(),
                 mode: Mode::Start { args: args.clone() },
+                host_shell: None,
             },
         }
     }

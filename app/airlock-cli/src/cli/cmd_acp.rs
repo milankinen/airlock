@@ -7,7 +7,7 @@ use clap::Args;
 
 use crate::cli::LogLevel;
 use crate::context::Context;
-use crate::{acp, cli, messages, oci};
+use crate::{acp, cli, messages, oci, sandbox};
 
 /// CLI arguments for `airlock acp`.
 #[allow(clippy::struct_excessive_bools)] // independent flags
@@ -38,6 +38,11 @@ pub struct AcpArgs {
     /// Run the agent in a login shell (reads /etc/profile, ~/.profile)
     #[arg(short = 'l', long)]
     pub login: bool,
+    /// Start a stopped sandbox with the environment of your shell ($SHELL)
+    /// on the host. The shell starts in the project directory, so tools
+    /// such as mise can set the variables of the project
+    #[arg(long)]
+    pub host_shell_env: bool,
     /// Agent command. It can also come after `--`
     pub cmd: Option<String>,
     /// Arguments for the agent command
@@ -67,6 +72,7 @@ pub async fn main(
         set_agent_capabilities,
         env,
         login,
+        host_shell_env,
         cmd,
         args,
     } = args;
@@ -96,6 +102,9 @@ pub async fn main(
         follow_git_worktree,
         proxy_mcp_servers,
         log_level,
+        host_shell: host_shell_env
+            .then(sandbox::HostShell::of_user)
+            .transpose()?,
         agent_capabilities,
     };
     acp::run(context, options).await
