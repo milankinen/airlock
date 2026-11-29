@@ -18,9 +18,11 @@
 //! only the servers that the host gives.
 //!
 //! The environment values of the servers resolve on the host. Their
-//! values never go to the guest.
+//! values never go to the guest. A stdio server can also run a script
+//! file. Its content must be the content that the user approved.
 
 mod remote;
+pub(crate) mod script;
 mod session;
 
 use std::cell::{Cell, RefCell};
@@ -144,13 +146,26 @@ impl HostStopper {
 }
 
 /// Make the MCP capability for the `[mcp]` config of `project`. The server
-/// processes run in the project directory.
+/// processes run in the project directory. The scripts must be the
+/// scripts that the user approved (the host paths of the last run).
 /// Returns:
 ///   Capability, or `None` if the config enables no server. Error if a
-///   `${VAR}` template in a server env does not resolve.
+///   `${VAR}` template in a server env does not resolve, or if a script
+///   does not read or is not the approved script.
 pub fn for_project(project: &Project) -> anyhow::Result<Option<McpHostImpl>> {
+    let approved = crate::sandbox::read_run_meta(&project.sandbox_dir)
+        .last_run_paths
+        .unwrap_or_default();
+    let scripts = script::prepare(&script::PrepareInput {
+        config: &project.config.mcp,
+        approved: &approved,
+        home: &project.host_home,
+        cwd: &project.host_cwd,
+        sandbox_dir: &project.sandbox_dir,
+    })?;
     resolve(
         &project.config.mcp,
+        &scripts,
         &project.context.vault,
         &project.host_cwd,
     )
@@ -159,14 +174,18 @@ pub fn for_project(project: &Project) -> anyhow::Result<Option<McpHostImpl>> {
 /// Make the MCP capability for the `[mcp]` entries `config`.
 /// Args:
 ///  - `config`: The `[mcp]` entries of the project config
+///  - `scripts`: Program path of each script server, by name (see
+///    [`script::prepare`])
 ///  - `vault`: Vault for the `${VAR}` templates of the server env
 ///  - `cwd`: Working directory of the server processes
 ///
 /// Returns:
 ///   Capability, or `None` if no entry is enabled. Error if a `${VAR}`
-///   template in a server env does not resolve.
+///   template in a server env does not resolve, or if a script server has
+///   no program path in `scripts`.
 pub(crate) fn resolve(
     config: &BTreeMap<String, McpServer>,
+    scripts: &BTreeMap<String, String>,
     vault: &Vault,
     cwd: &VerifiedPath,
 ) -> anyhow::Result<Option<McpHostImpl>> {
@@ -184,10 +203,17 @@ pub(crate) fn resolve(
                     Ok((key.clone(), value))
                 })
                 .collect::<anyhow::Result<Vec<_>>>()?;
+            let command = match &s.command {
+                Some(command) => command.clone(),
+                None => scripts
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!(messages::mcp::script_missing(name)))?,
+            };
             Ok(ServerSpec {
                 name: name.clone(),
                 transport: Transport::Stdio {
-                    command: s.command.clone(),
+                    command,
                     args: s.args.clone(),
                     env,
                 },

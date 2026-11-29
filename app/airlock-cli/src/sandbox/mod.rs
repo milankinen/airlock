@@ -46,7 +46,7 @@ pub use self::env::{EnvError, MaskedSecret, SandboxEnv};
 pub use self::load::{Project, open, resolve_env};
 pub use self::lock::SandboxLock;
 pub use self::lookup::{BOXES_DIR, FindOpts, Sandbox, Status, find, get, list};
-pub use self::meta::{read_run_meta, time_ago};
+pub use self::meta::{HostPaths, read_run_meta, time_ago};
 pub use self::process::init::StartArgs;
 pub use self::process::vm::Interrupted;
 pub use self::process::vm::boot::{BootOptions, BootSpec, boot, guest_env};

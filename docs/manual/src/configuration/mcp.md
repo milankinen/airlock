@@ -11,8 +11,9 @@
 > trust with this access.
 >
 > The configuration-change prompt of airlock protects the `[mcp.*]`
-> entries. airlock asks for your approval when a project configuration
-> or a pack adds or changes a server.
+> entries and the content of the `script` files. airlock asks for your
+> approval when a project configuration or a pack adds or changes a
+> server, or when a script file changes.
 
 airlock can expose stdio MCP servers of the host to the sandbox. Inside
 the sandbox, each server is an MCP
@@ -54,7 +55,8 @@ how to add an HTTP MCP server. A typical `.mcp.json` configuration is:
 ```toml
 [mcp.my-server]
 enabled = true                 # default true
-command = "my-mcp-server"      # required; run on the host
+command = "my-mcp-server"      # run on the host; or `script`
+# script = "tools/mcp.py"      # script file; or `command`
 args    = ["--stdio"]          # default empty
 timeout = 600                  # idle seconds, default 600, 0 = no limit
 max_sessions = 50              # default 50, minimum 1
@@ -69,12 +71,58 @@ BAZ = "${OTHER_VAR:default}"
 
 The program to run on the host. airlock looks it up on the host `$PATH`
 unless the path is absolute. The working directory is the project
-directory. Required.
+directory. Give `command` or `script`, not both.
+
+### `script`
+
+A script file to run on the host, for example a Python script with a
+`#!` line. A relative path starts at the project directory. Give
+`command` or `script`, not both.
+
+The code in the sandbox can change the files of the project. Thus
+airlock keeps a hash of the script content. When the content changes,
+the next `airlock start` shows the configuration-change prompt.
+`airlock exec` and `airlock acp` show a notice.
+
+When the sandbox starts, airlock reads the script and makes a private
+copy outside the project. Each server session runs this copy. A change
+of the script while the sandbox runs has no effect until the next
+`airlock start`. If the script changed after you approved it, the
+start fails.
+
+This example runs a [uv](https://docs.astral.sh/uv/) script with
+inline dependencies as a project tool:
+
+```toml
+[mcp.tools]
+script = "tools/mcp.py"
+```
+
+```python
+#!/usr/bin/env -S uv run --script
+# /// script
+# dependencies = ["mcp"]
+# ///
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("tools")
+
+@mcp.tool()
+def hello(name: str) -> str:
+    return f"Hello {name}"
+
+mcp.run()
+```
+
+The copy has the same file name in another directory. A script that
+reads files next to itself does not find them. Use paths relative to
+the working directory, which is the project directory. A script can
+be at most 4 MiB.
 
 ### `args`
 
-Arguments for the program. Default: none. Arrays from different
-configuration files concatenate.
+Arguments for the program or the script. Default: none. Arrays from
+different configuration files concatenate.
 
 ### `env`
 

@@ -175,8 +175,9 @@ pub fn approve_rule(
 }
 
 /// Resolve the host paths of `values`: the sources of the enabled mounts,
-/// `vm.kernel`, `vm.initramfs` and the host sockets of the enabled socket
-/// forwards. Creates nothing.
+/// `vm.kernel`, `vm.initramfs`, the host sockets of the enabled socket
+/// forwards and the scripts of the enabled MCP servers. A script path also
+/// gets the hash of the script content. Creates nothing.
 /// Args:
 ///  - `home`: Home dir of the user. It expands `~`
 ///  - `cwd`: Project directory. Relative paths resolve from it
@@ -202,16 +203,23 @@ pub fn host_paths(values: &ConfigValues, home: &VerifiedPath, cwd: &VerifiedPath
         .iter()
         .filter(|(_, s)| s.enabled)
         .map(|(name, s)| (format!("network.sockets.{name}.host"), &s.host.source));
+    let scripts: Vec<(String, &String)> = values
+        .mcp
+        .iter()
+        .filter(|(_, s)| s.enabled)
+        .filter_map(|(name, s)| Some((crate::mcp::script::config_key(name), s.script.as_ref()?)))
+        .collect();
     // Fallback base for `~` when a path does not resolve.
     let home_text = home
         .to_entry_path()
         .map_or_else(|_| home.to_string(), |p| p.display().to_string());
-    mounts
+    let mut paths: HostPaths = mounts
         .chain(assets)
         .chain(sockets)
+        .chain(scripts.iter().map(|(key, given)| (key.clone(), *given)))
         .map(|(key, given)| {
             let resolved = crate::vm::mount::host_path(given, home, cwd)
-                .and_then(|p| Ok(p.to_entry_path()?.display().to_string()))
+                .and_then(|p| crate::mcp::script::resolved_text(&p))
                 .unwrap_or_else(|_| {
                     let path = crate::vm::mount::expand_tilde_str(given, &home_text);
                     if path.starts_with('/') {
@@ -225,10 +233,22 @@ pub fn host_paths(values: &ConfigValues, home: &VerifiedPath, cwd: &VerifiedPath
                 HostPath {
                     given: given.clone(),
                     resolved,
+                    sha256: None,
                 },
             )
         })
-        .collect()
+        .collect();
+    // A script that does not read gets no hash. Then the start fails at
+    // the script check, after the config question.
+    for (key, given) in scripts {
+        if let Some(entry) = paths.get_mut(&key) {
+            entry.sha256 = crate::vm::mount::host_path(given, home, cwd)
+                .and_then(|p| crate::mcp::script::read(&p))
+                .ok()
+                .map(|(_, hash)| hash);
+        }
+    }
+    paths
 }
 
 /// The rule of the compare: the config did not change if the final values
@@ -250,8 +270,8 @@ fn moved_paths(last: Option<&HostPaths>, new: &HostPaths, styles: &Styles) -> Ve
 }
 
 /// Return the host paths that `new` resolves to an other place than
-/// `last`, also the added and removed ones, as diff lines. Empty if no
-/// path changed.
+/// `last` or whose content hash changed, also the added and removed ones,
+/// as diff lines. Empty if no path changed.
 fn path_diff(last: &HostPaths, new: &HostPaths, styles: &Styles) -> Vec<String> {
     use messages::start as m;
     let line = |style: &Style, sign: char, key: &str, path: &HostPath, resolved: String| {
@@ -265,6 +285,10 @@ fn path_diff(last: &HostPaths, new: &HostPaths, styles: &Styles) -> Vec<String> 
             Some(path) if path.resolved != old.resolved => {
                 let moved = m::host_path_moved(&old.resolved, &path.resolved);
                 lines.push(line(&styles.cyan, '~', key, path, moved));
+            }
+            Some(path) if path.sha256 != old.sha256 => {
+                let changed = m::host_file_changed(&path.resolved);
+                lines.push(line(&styles.cyan, '~', key, path, changed));
             }
             Some(_) => {}
         }
@@ -682,6 +706,35 @@ mod tests {
             "~ mounts.data.source = \"./data\": {} → {}",
             root.join("a").display(),
             root.join("b").display()
+        );
+        let diff = asked.expect("a question").diff;
+        assert!(diff.contains(&line), "{diff:?}");
+    }
+
+    /// Test that a changed MCP server script gives the question, also when
+    /// the config text is the same. The script runs on the host, and code
+    /// in the sandbox can change it.
+    ///   1. Write the script and resolve the host paths
+    ///   2. Change the script content and resolve the host paths again
+    ///   3. Check the same config with the new paths
+    ///   4. Check that the question came and shows the changed script
+    #[test]
+    fn changed_mcp_script_content_is_config_change() {
+        let dir = temp_dir();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("tool.py"), "print(1)\n").unwrap();
+        let toml = "[mcp.tool]\nscript = \"./tool.py\"\n";
+        let values = resolve_project_toml(toml).unwrap().values;
+        let cwd = crate::test_cfg::oci::verified_dir(&root);
+        let last = host_paths(&values, &cwd, &cwd);
+        std::fs::write(root.join("tool.py"), "print(2)\n").unwrap();
+        let paths = host_paths(&values, &cwd, &cwd);
+
+        let (checked, asked) = check_paths_answer(toml, toml, &last, &paths, Answer::Accept);
+        assert!(matches!(checked, Ok(Checked::Current)));
+        let line = format!(
+            "~ mcp.tool.script = \"./tool.py\": {} (content changed)",
+            root.join("tool.py").display()
         );
         let diff = asked.expect("a question").diff;
         assert!(diff.contains(&line), "{diff:?}");

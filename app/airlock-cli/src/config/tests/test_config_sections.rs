@@ -311,7 +311,7 @@ fn mcp_servers_get_defaults_and_layered_args_concatenate() {
 
     let short = &config.mcp["short_name-1"];
     assert!(short.enabled);
-    assert_eq!(short.command, "tool");
+    assert_eq!(short.command.as_deref(), Some("tool"));
     assert!(short.args.is_empty());
     assert_eq!(short.timeout, 600);
     assert_eq!(short.max_sessions, 50);
@@ -319,7 +319,7 @@ fn mcp_servers_get_defaults_and_layered_args_concatenate() {
 
     let mise = &config.mcp["mise"];
     assert!(!mise.enabled);
-    assert_eq!(mise.command, "mise");
+    assert_eq!(mise.command.as_deref(), Some("mise"));
     assert_eq!(mise.args, ["--quiet", "mcp"]);
     assert_eq!(mise.env["A"], "user");
     assert_eq!(mise.env["B"], "${HOST_VAR:}");
@@ -332,8 +332,8 @@ fn mcp_servers_get_defaults_and_layered_args_concatenate() {
 /// server without sessions has no use.
 ///   1. Resolve a config with a bad name, an empty command and a zero
 ///      session limit, and check that one error shows all problems
-///   2. Resolve a config without `command` and check that the error names
-///      the entry
+///   2. Resolve a config with no program, with both `command` and
+///      `script`, and with an empty script, and check the errors
 #[test]
 fn invalid_mcp_name_command_and_session_limit_are_config_errors() {
     let err = project_toml_error(
@@ -358,10 +358,21 @@ fn invalid_mcp_name_command_and_session_limit_are_config_errors() {
         "{err}"
     );
 
-    let err = project_toml_error("[mcp.x]\nargs = [\"a\"]\n");
+    let err = project_toml_error(
+        "[mcp.none]\nargs = [\"a\"]\n\
+         [mcp.both]\ncommand = \"tool\"\nscript = \"./tool.py\"\n\
+         [mcp.blank]\nscript = \"\"\n",
+    );
+    let lines: Vec<&str> = err.lines().collect();
     assert_eq!(
-        err,
-        "invalid configuration\n* `mcp.x` invalid configuration\n  * `command` missing"
+        lines,
+        [
+            "invalid configuration",
+            "* `mcp.blank.script` must not be empty",
+            "* `mcp.both` must have one of `command` and `script`",
+            "* `mcp.none` must have one of `command` and `script`",
+        ],
+        "{err}"
     );
 }
 

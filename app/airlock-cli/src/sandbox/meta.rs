@@ -59,6 +59,11 @@ pub struct HostPath {
     pub given: String,
     /// The absolute path with its symlinks resolved.
     pub resolved: String,
+    /// SHA-256 hash in hex of the file content, for a file whose content
+    /// the user must approve (an MCP server script). `None` for other
+    /// paths, and for a file that does not read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 /// Read `run.json`. Gives default metadata if the file is missing or not

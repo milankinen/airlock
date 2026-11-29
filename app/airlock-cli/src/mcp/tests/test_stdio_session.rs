@@ -2,6 +2,7 @@
 //! guest over RPC: message relay, env, grants, process stop, idle timeout
 //! and session limit.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -20,7 +21,7 @@ fn served(toml: &str, cwd: &Path) -> mcp_host::Client {
     let config = resolve_project_toml(toml).unwrap().values;
     let vault = host_env_vault(&[("HOST_VAR", "from-host")]);
     let cwd = verified_dir(cwd);
-    let host = crate::mcp::resolve(&config.mcp, &vault, &cwd)
+    let host = crate::mcp::resolve(&config.mcp, &BTreeMap::default(), &vault, &cwd)
         .unwrap()
         .expect("enabled servers");
     rpc_loopback(capnp_rpc::new_client::<mcp_host::Client, _>(host).client)
@@ -278,7 +279,12 @@ fn undefined_env_variable_fails_resolve() {
         .unwrap()
         .values;
     let vault = host_env_vault(&[]);
-    let Err(err) = crate::mcp::resolve(&config.mcp, &vault, &verified_dir(Path::new("/"))) else {
+    let Err(err) = crate::mcp::resolve(
+        &config.mcp,
+        &BTreeMap::default(),
+        &vault,
+        &verified_dir(Path::new("/")),
+    ) else {
         panic!("resolved");
     };
     assert!(format!("{err:#}").contains("mcp.x.env.KEY"), "{err:#}");
@@ -434,10 +440,14 @@ fn closed_host_stops_sessions_and_refuses_open() {
         )
         .unwrap()
         .values;
-        let host =
-            crate::mcp::resolve(&config.mcp, &host_env_vault(&[]), &verified_dir(dir.path()))
-                .unwrap()
-                .expect("enabled servers");
+        let host = crate::mcp::resolve(
+            &config.mcp,
+            &BTreeMap::default(),
+            &host_env_vault(&[]),
+            &verified_dir(dir.path()),
+        )
+        .unwrap()
+        .expect("enabled servers");
         let stopper = host.stopper();
         let host = rpc_loopback(capnp_rpc::new_client::<mcp_host::Client, _>(host).client);
         let (_session, mut events) = open(&host, "pid", false).await.unwrap();

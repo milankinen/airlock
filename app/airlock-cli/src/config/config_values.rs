@@ -1177,9 +1177,17 @@ pub struct McpServer {
     /// Enable or disable this server
     #[config(default_t = true)]
     pub enabled: bool,
-    /// Program to run on the host
-    pub command: String,
-    /// Arguments of the program
+    /// Program to run on the host. Give `command` or `script`, not both.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Script file to run on the host, for example a script with a `#!`
+    /// line. A relative path starts at the project directory. The config
+    /// check also compares the content of the file: a changed script
+    /// needs the approval of the user. Give `command` or `script`, not
+    /// both.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
+    /// Arguments of the program or script
     #[config(default)]
     pub args: Vec<String>,
     /// Environment variables for the server process, on top of the host
@@ -1276,7 +1284,7 @@ pub(crate) fn validate(config: &ConfigValues) -> anyhow::Result<()> {
 /// Checks:
 ///  - Name: only ASCII letters, digits, `_` and `-`. The name is one path
 ///    segment of the guest endpoint URL.
-///  - Command: not empty.
+///  - Program: exactly one of `command` and `script`, not empty.
 ///  - Session limit: 1 or more.
 ///
 /// Returns:
@@ -1294,11 +1302,20 @@ fn validate_mcp(config: &ConfigValues) -> Vec<String> {
                 crate::messages::config::mcp_name_invalid(name)
             ));
         }
-        if server.command.trim().is_empty() {
-            problems.push(format!(
+        match (&server.command, &server.script) {
+            (Some(_), Some(_)) | (None, None) => problems.push(format!(
+                "* {}",
+                crate::messages::config::mcp_program_needed(name)
+            )),
+            (Some(command), None) if command.trim().is_empty() => problems.push(format!(
                 "* {}",
                 crate::messages::config::mcp_command_empty(name)
-            ));
+            )),
+            (None, Some(script)) if script.trim().is_empty() => problems.push(format!(
+                "* {}",
+                crate::messages::config::mcp_script_empty(name)
+            )),
+            _ => {}
         }
         if server.max_sessions == 0 {
             problems.push(format!(

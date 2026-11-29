@@ -1281,6 +1281,17 @@ pub mod config {
     pub fn mcp_command_empty(name: impl Display) -> String {
         format!("`mcp.{name}.command` must not be empty")
     }
+
+    /// Problem when an MCP server has an empty script path.
+    pub fn mcp_script_empty(name: impl Display) -> String {
+        format!("`mcp.{name}.script` must not be empty")
+    }
+
+    /// Problem when an MCP server has no program, or both a command and a
+    /// script.
+    pub fn mcp_program_needed(name: impl Display) -> String {
+        format!("`mcp.{name}` must have one of `command` and `script`")
+    }
 }
 
 pub mod db {
@@ -1644,6 +1655,29 @@ pub mod mcp {
     /// enable.
     pub fn unknown_server(name: impl Display) -> String {
         format!("unknown MCP server `{name}`")
+    }
+
+    /// Error when the script of an MCP server does not read.
+    pub fn script_read_failed(
+        name: impl Display,
+        script: impl Display,
+        err: impl Display,
+    ) -> String {
+        format!("MCP server `{name}`: cannot read script `{script}`: {err}")
+    }
+
+    /// Error when the script of an MCP server is not the script that the
+    /// user approved.
+    pub fn script_not_approved(name: impl Display, script: impl Display) -> String {
+        format!(
+            "MCP server `{name}`: script `{script}` changed after the configuration check. \
+             Run `airlock start` to review the change."
+        )
+    }
+
+    /// Error when a script MCP server has no prepared script.
+    pub fn script_missing(name: impl Display) -> String {
+        format!("MCP server `{name}`: script is not prepared")
     }
 
     /// Error when the MCP server process does not start.
@@ -3498,6 +3532,12 @@ pub mod start {
     /// The old and the new resolved path of a changed host path.
     pub fn host_path_moved(old: impl Display, new: impl Display) -> String {
         format!("{old} → {new}")
+    }
+
+    /// The path of a host file in the config diff when its content
+    /// changed.
+    pub fn host_file_changed(path: impl Display) -> String {
+        format!("{path} (content changed)")
     }
 
     /// Key help of the config question while the changes are hidden.
