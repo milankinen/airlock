@@ -95,6 +95,9 @@ struct Shared {
 pub struct McpHostImpl {
     /// Servers by name.
     servers: BTreeMap<String, ServerSpec>,
+    /// Servers that the guest cannot start, with the reason, by name. The
+    /// guest still has their routes, so that its client gets the reason.
+    refused: BTreeMap<String, String>,
     /// Working directory of the server processes.
     cwd: VerifiedPath,
     /// Live sessions and the closed flag, shared with the stoppers.
@@ -174,24 +177,25 @@ pub fn for_project(project: &Project) -> anyhow::Result<Option<McpHostImpl>> {
 /// Make the MCP capability for the `[mcp]` entries `config`.
 /// Args:
 ///  - `config`: The `[mcp]` entries of the project config
-///  - `scripts`: Program path of each script server, by name (see
-///    [`script::prepare`])
+///  - `scripts`: Prepared scripts of the script servers (see
+///    [`script::prepare`]). The guest cannot start a refused server, and
+///    gets the reason.
 ///  - `vault`: Vault for the `${VAR}` templates of the server env
 ///  - `cwd`: Working directory of the server processes
 ///
 /// Returns:
 ///   Capability, or `None` if no entry is enabled. Error if a `${VAR}`
-///   template in a server env does not resolve, or if a script server has
-///   no program path in `scripts`.
+///   template in a server env does not resolve, or if a script server is
+///   not in `scripts`.
 pub(crate) fn resolve(
     config: &BTreeMap<String, McpServer>,
-    scripts: &BTreeMap<String, String>,
+    scripts: &script::Scripts,
     vault: &Vault,
     cwd: &VerifiedPath,
 ) -> anyhow::Result<Option<McpHostImpl>> {
     let servers = config
         .iter()
-        .filter(|(_, s)| s.enabled)
+        .filter(|(name, s)| s.enabled && !scripts.refused.contains_key(*name))
         .map(|(name, s)| {
             let env = s
                 .env
@@ -206,6 +210,7 @@ pub(crate) fn resolve(
             let command = match &s.command {
                 Some(command) => command.clone(),
                 None => scripts
+                    .programs
                     .get(name)
                     .cloned()
                     .ok_or_else(|| anyhow::anyhow!(messages::mcp::script_missing(name)))?,
@@ -222,10 +227,12 @@ pub(crate) fn resolve(
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    if servers.is_empty() {
+    if servers.is_empty() && scripts.refused.is_empty() {
         return Ok(None);
     }
-    Ok(Some(McpHostImpl::new(servers, cwd.clone())))
+    let mut host = McpHostImpl::new(servers, cwd.clone());
+    host.refused.clone_from(&scripts.refused);
+    Ok(Some(host))
 }
 
 impl McpHostImpl {
@@ -237,14 +244,22 @@ impl McpHostImpl {
     pub(crate) fn new(servers: Vec<ServerSpec>, cwd: VerifiedPath) -> Self {
         Self {
             servers: servers.into_iter().map(|s| (s.name.clone(), s)).collect(),
+            refused: BTreeMap::new(),
             cwd,
             shared: Rc::default(),
         }
     }
 
-    /// Names of the servers, in name order.
+    /// Names of the servers, also the refused ones, in name order.
     pub(crate) fn names(&self) -> Vec<String> {
-        self.servers.keys().cloned().collect()
+        let mut names: Vec<String> = self
+            .servers
+            .keys()
+            .chain(self.refused.keys())
+            .cloned()
+            .collect();
+        names.sort();
+        names
     }
 
     /// Make a handle that closes this host and stops its sessions.
@@ -263,6 +278,9 @@ impl mcp_host::Server for McpHostImpl {
     ) -> Result<(), capnp::Error> {
         let params = params.get()?;
         let name = params.get_name()?.to_str()?;
+        if let Some(reason) = self.refused.get(name) {
+            return Err(capnp::Error::failed(reason.clone()));
+        }
         let spec = self
             .servers
             .get(name)

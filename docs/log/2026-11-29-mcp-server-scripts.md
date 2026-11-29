@@ -29,11 +29,16 @@ the change.
   hash with the approved entry in `run.json` (`last_run_paths`), and
   writes the checked bytes to `<sandbox>/mcp-scripts/<name>/<file>`
   (mode 0700, the dir is cleared at each boot). The server sessions run
-  the copy. A mismatch or a missing approval fails the boot.
+  the copy. A mismatch, a missing approval or a read error refuses only
+  that server: `McpHostImpl` keeps the guest route and `open` returns
+  the reason. A first version failed the whole boot. Then a user who
+  edits their own script could not use "continue with old
+  configuration", `airlock exec` or `airlock acp` until the next
+  `airlock start`.
 - `run.json` is the right approval source in all flows: "accept" saves
   the new paths before boot, "continue with old configuration" keeps
-  the old ones (a changed script then fails the boot with a clear
-  message), and `exec`/`acp` boot with the last-run config.
+  the old ones (a changed script then refuses its server), and
+  `exec`/`acp` boot with the last-run config.
 
 ## Rejected
 

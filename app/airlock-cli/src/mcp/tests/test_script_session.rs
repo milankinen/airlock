@@ -30,7 +30,7 @@ fn script(version: &str) -> String {
 /// Check the scripts of `TOOL` in the project `cwd` against `approved` and
 /// serve the servers to a guest client over RPC.
 /// Returns:
-///   The client, or the error of the script check.
+///   The client, or error if a copy cannot be made.
 fn served(cwd: &Path, sandbox: &Path, approved: &HostPaths) -> anyhow::Result<mcp_host::Client> {
     let config = resolve_project_toml(TOOL).unwrap().values;
     let cwd = verified_dir(cwd);
@@ -50,13 +50,15 @@ fn served(cwd: &Path, sandbox: &Path, approved: &HostPaths) -> anyhow::Result<mc
 }
 
 /// Test that a script server runs a copy of the approved script, and that
-/// a script that changed after the approval stops the next start. Code in
+/// a script that changed after the approval refuses its server at the
+/// next start. Code in
 /// the sandbox can change the script in the project dir.
 ///   1. Write the script and get its approved hash from the config check
 ///   2. Serve the server, then change the script in the project dir
 ///   3. Open a session and check that the approved version runs from the
 ///      sandbox dir, with the configured argument
-///   4. Serve again with the same approval and check that the start fails
+///   4. Serve again with the same approval and check that the guest
+///      cannot open the server and gets the reason
 #[test]
 fn script_server_runs_approved_copy_and_refuses_changed_script() {
     let project = temp_dir();
@@ -84,12 +86,15 @@ fn script_server_runs_approved_copy_and_refuses_changed_script() {
         );
     });
 
-    let Err(err) = served(&cwd, &sandbox_dir, &approved) else {
-        panic!("changed script started");
-    };
-    assert!(
-        err.to_string()
-            .contains("changed after the configuration check"),
-        "{err}"
-    );
+    // A changed script refuses only its server. The sandbox still starts.
+    block_on_local(async {
+        let host = served(&cwd, &sandbox_dir, &approved).unwrap();
+        let Err(err) = open(&host, "tool", false).await else {
+            panic!("changed script started");
+        };
+        assert!(
+            err.contains("changed after the configuration check"),
+            "{err}"
+        );
+    });
 }

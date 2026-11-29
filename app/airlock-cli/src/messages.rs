@@ -1680,6 +1680,14 @@ pub mod mcp {
         format!("MCP server `{name}`: script is not prepared")
     }
 
+    /// Error when a script path has no file name.
+    pub fn script_no_file_name(path: impl Display) -> String {
+        format!("MCP server script `{path}` has no file name")
+    }
+
+    /// Error when a path is not valid UTF-8.
+    pub const PATH_NOT_UTF8: &str = "path is not UTF-8";
+
     /// Error when the MCP server process does not start.
     pub fn start_failed(name: impl Display, command: impl Display, err: impl Display) -> String {
         format!("MCP server `{name}`: cannot start `{command}`: {err}")

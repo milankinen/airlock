@@ -88,7 +88,8 @@ When the sandbox starts, airlock reads the script and makes a private
 copy outside the project. Each server session runs this copy. A change
 of the script while the sandbox runs has no effect until the next
 `airlock start`. If the script changed after you approved it, the
-start fails.
+sandbox starts without this server. A client in the sandbox that opens
+the server gets an error.
 
 This example runs a [uv](https://docs.astral.sh/uv/) script with
 inline dependencies as a project tool:
