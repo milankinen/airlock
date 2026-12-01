@@ -508,7 +508,6 @@ async fn prepare_last_run(
         &context.db,
         &context.data,
         &owner,
-        sandbox_dir,
         &resolved.values.vm.image,
     )
     .await?

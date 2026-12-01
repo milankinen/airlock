@@ -13,6 +13,7 @@ mod credentials;
 mod docker;
 mod gc;
 mod layer;
+mod migrate;
 pub(crate) mod record;
 mod registry;
 
@@ -20,6 +21,7 @@ use std::io::{self, Read};
 
 use futures::stream::{self, StreamExt};
 pub use gc::sweep as gc_sweep;
+pub use migrate::migrate_image_files;
 use oci_client::config::ConfigFile as OciConfig;
 use oci_client::secrets::RegistryAuth;
 pub use record::ImageOwner;
@@ -132,10 +134,6 @@ pub enum ImageChangeStop {
     /// There is no terminal for the question, and no `--yes`.
     #[error("{}", crate::messages::oci::IMAGE_CHANGED_NEEDS_TERMINAL)]
     NeedsTerminal,
-    /// `--yes` would re-create an imported sandbox with an unknown old
-    /// image. This deletes the disk, thus only a terminal can choose it.
-    #[error("{}", crate::messages::oci::IMPORTED_IMAGE_UNKNOWN)]
-    ImportedImageUnknown,
     /// The user chose abort (or pressed Esc).
     #[error("{}", crate::messages::oci::ABORTED_BY_USER)]
     Aborted,
@@ -194,7 +192,7 @@ pub async fn prepare(
     };
 
     // For the cached image, the pin and the change detection.
-    let stored = record::load(db, owner, sandbox_dir).await?;
+    let stored = record::get(db, owner).await?;
     let cached = sandbox_image(data_dir, stored.as_ref(), image_cfg);
 
     // Fast path: use the cached image and skip the network request that
@@ -253,7 +251,7 @@ pub async fn prepare(
     if let Some(old) = &stored
         && old.digest != image.digest
     {
-        change = match guard_recreate(old, sandbox_dir, on_change)? {
+        change = match on_change {
             OnImageChange::Ask => ask_image_changed()?,
             OnImageChange::Recreate => ImageChange::Recreate,
             OnImageChange::Refuse => return Err(ImageChangeStop::NeedsTerminal.into()),
@@ -266,8 +264,6 @@ pub async fn prepare(
             // share it, and the `image_id` describes neither image.
             // A return here makes this mismatch impossible. A digest gets to
             // `ensure_image` only from the same resolution as its source.
-            // An imported sandbox can have no valid old digest. Then the
-            // old image is gone.
             let old_image = cache::image_path(data_dir, &old.digest)
                 .ok()
                 .and_then(|path| read_ready_image(data_dir, &path));
@@ -297,8 +293,8 @@ pub async fn prepare(
     }
 
     // Write the record before the download. Thus a sweep of another process
-    // keeps the new image of this sandbox, and the old image is no longer
-    // in use by this sandbox.
+    // keeps the new image of this sandbox, and keeps the old image only if
+    // another owner uses it.
     record::set(
         db,
         owner,
@@ -368,34 +364,8 @@ async fn use_cached_image(target: &Target<'_>, mut image: OciImage) -> anyhow::R
     Ok(image)
 }
 
-/// Get what to do about a changed image of the sandbox in `sandbox_dir`.
-/// An imported sandbox with a disk and an unknown old image gives a change
-/// for each image. A re-create without a question would delete the
-/// imported disk, thus `Recreate` stops for it.
-/// Args:
-///  - `stored`: Image record of the sandbox
-///  - `sandbox_dir`: Directory of the sandbox
-///  - `on_change`: What to do about the change
-///
-/// Returns:
-///   `on_change`, or [`ImageChangeStop::ImportedImageUnknown`] in place of
-///   `Recreate` for such a sandbox.
-pub(crate) fn guard_recreate(
-    stored: &ImageRecord,
-    sandbox_dir: &VerifiedPath,
-    on_change: OnImageChange,
-) -> Result<OnImageChange, ImageChangeStop> {
-    if on_change == OnImageChange::Recreate
-        && stored.digest.is_empty()
-        && crate::sandbox::has_disk(sandbox_dir)
-    {
-        return Err(ImageChangeStop::ImportedImageUnknown);
-    }
-    Ok(on_change)
-}
-
 /// Check that `digest` has the form `sha256:<64 lowercase hex digits>`.
-fn is_sha256_digest(digest: &str) -> bool {
+pub(super) fn is_sha256_digest(digest: &str) -> bool {
     digest.strip_prefix("sha256:").is_some_and(|hex| {
         hex.len() == 64
             && hex
@@ -485,14 +455,14 @@ fn read_image_json(path: &VerifiedPath) -> Option<String> {
 ///
 /// Returns:
 ///   The pinned reference, or `None` if no pin applies. Local engines get
-///   none: they store an image ID, not a registry digest. A changed name
-///   gets none: the old digest can exist in the repository of the new tag.
+///   none: they store an image ID, not a registry digest. A changed or
+///   unknown name gets none: the old digest can exist in the repository of
+///   the new tag.
 fn stored_pin(image_cfg: &ImageRef, stored: Option<&ImageRecord>) -> Option<ImageRef> {
     let stored = stored?;
     let digest = &stored.digest;
-    // An unknown name keeps the pin. Otherwise a moved tag is an image change,
-    // and `--yes` then deletes the disk of an imported sandbox.
-    let same_name = stored.name.as_ref().is_none_or(|n| *n == image_cfg.name);
+    // An unknown name counts as an other name.
+    let same_name = stored.name.as_ref() == Some(&image_cfg.name);
     let pin = same_name
         && image_cfg.pull_policy == PullPolicy::IfNotPresent
         && image_cfg.pinned_digest().is_none()
@@ -504,20 +474,6 @@ fn stored_pin(image_cfg: &ImageRef, stored: Option<&ImageRecord>) -> Option<Imag
     pin.then(|| ImageRef {
         name: format!("{}@{digest}", image_cfg.name),
         ..image_cfg.clone()
-    })
-}
-
-/// Get the image digest and name from image JSON of the current or an older
-/// schema. For the image files of older versions.
-fn stored_image(json: &[u8]) -> Option<ImageRecord> {
-    let json: serde_json::Value = serde_json::from_slice(json).ok()?;
-    // Both have the same place in all known schemas.
-    if !matches!(json["schema"].as_str(), Some("v2" | "v3")) {
-        return None;
-    }
-    Some(ImageRecord {
-        digest: json["image_id"].as_str()?.trim().to_string(),
-        name: json["name"].as_str().map(String::from),
     })
 }
 
@@ -559,7 +515,6 @@ pub(crate) fn read_ready_image(data_dir: &DataDir, path: &VerifiedPath) -> Optio
 ///  - `db`: The airlock database with the image records
 ///  - `data_dir`: Airlock data directory
 ///  - `owner`: Owner of the image record (the sandbox)
-///  - `sandbox_dir`: Directory of the sandbox
 ///  - `image_cfg`: Configured image
 ///
 /// Returns:
@@ -570,10 +525,9 @@ pub(crate) async fn load_sandbox_image(
     db: &Db,
     data_dir: &DataDir,
     owner: &ImageOwner,
-    sandbox_dir: &VerifiedPath,
     image_cfg: &ImageRef,
 ) -> anyhow::Result<Option<OciImage>> {
-    let stored = record::load(db, owner, sandbox_dir).await?;
+    let stored = record::get(db, owner).await?;
     Ok(sandbox_image(data_dir, stored.as_ref(), image_cfg))
 }
 

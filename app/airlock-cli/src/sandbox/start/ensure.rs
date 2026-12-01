@@ -17,7 +17,7 @@ use crate::config::{LayeredConfig, ResolvedConfig};
 use crate::context::Context;
 #[cfg(not(test))]
 use crate::oci::prepare as prepare_image;
-use crate::oci::{ImageChange, ImageChangeStop, ImageOwner, OciImage, OnImageChange};
+use crate::oci::{ImageChange, ImageChangeStop, ImageOwner, OciImage, OnImageChange, record};
 #[cfg(not(test))]
 use crate::packs::install::facts::check as check_image;
 use crate::packs::install::plan::{self, DecideInput, Pending, Plan, Transition, Wanted, Why};
@@ -346,6 +346,10 @@ pub async fn ensure_sandbox(
         templates::seed::seed(template, &sandbox_dir, lock.dir())?;
         seeded.0 = Some(lock.dir().clone());
         copied = true;
+        // The copied disk belongs to the template image. Thus the image step
+        // compares the configured image with the template image.
+        let template_owner = ImageOwner::Template(template.name.clone());
+        record::copy(&context.db, &template_owner, &ImageOwner::sandbox(lock.dir())?).await?;
     }
     let mut state = read_state(&sandbox_dir, answering.can_prompt)?;
     let snapshots = install_snapshots::read(&sandbox_dir);
@@ -767,9 +771,7 @@ fn ask_with(
 /// Abort, Ctrl+C or an aborted registry sign-in (exit code 130), or a failure.
 fn image_error(e: anyhow::Error) -> Exit {
     match e.downcast_ref::<ImageChangeStop>() {
-        Some(ImageChangeStop::NeedsTerminal | ImageChangeStop::ImportedImageUnknown) => {
-            Exit::error(2, e)
-        }
+        Some(ImageChangeStop::NeedsTerminal) => Exit::error(2, e),
         Some(ImageChangeStop::Aborted) => Exit::aborted(),
         Some(ImageChangeStop::Interrupted) => Exit::ABORTED,
         None => Exit::from(e),

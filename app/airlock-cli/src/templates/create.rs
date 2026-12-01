@@ -198,14 +198,20 @@ async fn build_locked(
     build.project.mkdirs().map_err(anyhow::Error::from)?;
     let sandbox = PinnedDir::pin(lock.dir().to_path().map_err(anyhow::Error::from)?)
         .map_err(anyhow::Error::from)?;
-    // Remove the files of an earlier build that stopped.
+    // Remove the files and the image record of an earlier build that
+    // stopped.
     for file in FILES {
         sandbox.remove(file).map_err(anyhow::Error::from)?;
     }
+    let build_owner = ImageOwner::TemplateBuild(name.to_string());
+    record::remove(&context.db, &build_owner).await?;
     let base = config.generated_project().and_then(|g| g.template.clone());
     if let Some(base) = &base {
         let template = super::find(&context.data, base).map_err(|e| Exit::error(1, e))?;
         super::seed::seed(&template, &sandbox, &build.sandbox)?;
+        // The copied disk belongs to the base template image.
+        let base_owner = ImageOwner::Template(base.clone());
+        record::copy(&context.db, &base_owner, &build_owner).await?;
     }
 
     let values = &resolved.values;
@@ -213,7 +219,7 @@ async fn build_locked(
     let prepared = prepare_image(
         &context.db,
         &context.data,
-        &ImageOwner::TemplateBuild(name.to_string()),
+        &build_owner,
         &build.sandbox,
         &values.vm.image,
         &context.vault,
@@ -331,9 +337,9 @@ fn pin_image(toml: &str, image: &ImageRef, pin: Option<&str>) -> anyhow::Result<
 ///  - `replace`: Replace a template with the same name
 ///
 /// Returns:
-///   `true` if an old template was replaced. Error if the template exists
-///   and `replace` is false, or a move fails. Then the old template does
-///   not change.
+///   `true` if the new template takes the place of an old one. Error if
+///   the template exists and `replace` is false, or a move fails. Then the
+///   old template does not change.
 // The files go to a staging directory first. The rename of the staging
 // directory is the commit point: a parallel create of the same name fails
 // there. A replaced template moves aside first, and is removed after the

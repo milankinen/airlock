@@ -154,6 +154,11 @@ the configured image name. The record has these purposes:
   different digest is an image change. When the digest changes, the
   guest resets the overlay upper layer.
 * `airlock exec` gets the image of the last start from the record.
+* A new sandbox from a template gets a copy of the template record.
+
+Older versions kept an `image` file in each sandbox and template
+directory. The first command of a newer version moves these files into
+image records one time, and then removes them.
 
 ## Locking
 

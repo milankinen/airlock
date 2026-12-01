@@ -1978,10 +1978,6 @@ pub mod oci {
     pub const IMAGE_CHANGED_NEEDS_TERMINAL: &str =
         "sandbox image has been changed, run in a terminal or pass --yes";
 
-    /// Error when the old image of an imported sandbox is not known, and
-    /// `--yes` would re-create the sandbox and delete its disk.
-    pub const IMPORTED_IMAGE_UNKNOWN: &str = "image of the imported sandbox is unknown and --yes cannot re-create it, run in a terminal without --yes";
-
     /// Error when the user aborts a question.
     pub const ABORTED_BY_USER: &str = "aborted by user";
 

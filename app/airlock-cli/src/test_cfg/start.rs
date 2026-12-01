@@ -85,9 +85,9 @@ pub fn fake_image(name: &str) -> OciImage {
 
 /// `oci::prepare` for tests. With the fakes on, the image is the
 /// [`fake_image`] of the configured name, and the image record of `owner`
-/// gives the old image. An import marker never names a fake image, thus it
-/// is a change. If the sandbox had another image, [`OnImageChange::Recreate`]
-/// makes it again and [`OnImageChange::Refuse`] stops.
+/// gives the old image. If the sandbox had another image,
+/// [`OnImageChange::Recreate`] makes it again and [`OnImageChange::Refuse`]
+/// stops.
 pub async fn prepare_image(
     db: &Db,
     data_dir: &DataDir,
@@ -116,14 +116,12 @@ pub async fn prepare_image(
     if let Some(digest) = image_cfg.pinned_digest() {
         image.image_id = digest.to_string();
     }
-    let change = match record::load(db, owner, sandbox_dir).await? {
-        Some(old) if old.digest != image.image_id => {
-            match crate::oci::guard_recreate(&old, sandbox_dir, on_change)? {
-                OnImageChange::Recreate => ImageChange::Recreate,
-                OnImageChange::Refuse => return Err(ImageChangeStop::NeedsTerminal.into()),
-                OnImageChange::Ask => panic!("tests have no terminal"),
-            }
-        }
+    let change = match record::get(db, owner).await? {
+        Some(old) if old.digest != image.image_id => match on_change {
+            OnImageChange::Recreate => ImageChange::Recreate,
+            OnImageChange::Refuse => return Err(ImageChangeStop::NeedsTerminal.into()),
+            OnImageChange::Ask => panic!("tests have no terminal"),
+        },
         _ => ImageChange::Unchanged,
     };
     let stored = ImageRecord {

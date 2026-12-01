@@ -20,8 +20,8 @@ use crate::vm::disk::{self, DISK_FILE};
 /// The sandbox must have no disk and no install records. After the copy,
 /// the sandbox has a copy of the template disk with a new identity, the
 /// install records of the template for that disk, and the CA of the
-/// template. If the template config pins the image digest, the image step
-/// finds the cached image of the template.
+/// template. The caller copies the image record of the template to the
+/// sandbox.
 /// Args:
 ///  - `template`: The template
 ///  - `sandbox`: Directory of the new sandbox. The caller holds its lock.

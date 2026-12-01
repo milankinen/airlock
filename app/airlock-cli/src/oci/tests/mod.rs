@@ -1,11 +1,13 @@
 //! Tests for the OCI image cache: layer extraction, local image import,
-//! image users, `os-release` and the garbage collector.
+//! image users, `os-release`, the garbage collector and the move of the
+//! image files of older versions.
 
 mod test_docker_save;
 mod test_image_cache;
 mod test_image_user;
 #[cfg(target_os = "linux")]
 mod test_layer_cache;
+mod test_migrate_image_files;
 mod test_os_release;
 
 use std::path::PathBuf;
@@ -68,4 +70,36 @@ fn image(digest: &str, layers: Vec<String>) -> OciImage {
         env: vec![],
         user: String::new(),
     }
+}
+
+/// A valid sandbox id for the tests.
+const BOX_ID: &str = "abcd2345";
+
+/// Open the database of `data_dir`.
+fn open_db(data_dir: &DataDir) -> Db {
+    Db::open(&data_dir.db).unwrap()
+}
+
+/// Make the directory of the sandbox `id` in `data_dir`.
+fn sandbox_dir(data_dir: &DataDir, id: &str) -> VerifiedPath {
+    let dir = data_dir.sandboxes.join(id).unwrap();
+    std::fs::create_dir_all(real(&dir)).unwrap();
+    dir
+}
+
+/// The image record of an image `digest` with the configured `name`.
+fn named(name: &str, digest: &str) -> ImageRecord {
+    ImageRecord {
+        digest: digest.to_string(),
+        name: Some(name.to_string()),
+    }
+}
+
+/// Cache a small layer as `digest` and return its layer key.
+fn small_layer(data_dir: &DataDir, digest: &str) -> String {
+    cache_layer(
+        data_dir,
+        digest,
+        &LayerTar::default().file("marker", "x").gz(),
+    )
 }
