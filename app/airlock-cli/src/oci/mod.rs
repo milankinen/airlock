@@ -34,6 +34,7 @@ use crate::db::Db;
 use crate::oci::credentials::ToRegistryAuth;
 use crate::oci::record::ImageRecord;
 use crate::sandbox::Project;
+use crate::util::safe_fs::PinnedDir;
 use crate::util::verified_path::{self, Refusal, VerifiedPath};
 use crate::vault::Vault;
 use crate::{cache, cli, messages};
@@ -243,11 +244,13 @@ pub async fn prepare(
         }
     };
 
-    // Check for an image change before the download.
+    // Check for an image change before the download. Without a disk there
+    // is nothing to compare: a start that failed can leave a record.
     let mut change = ImageChange::Unchanged;
     let mut sweep = false;
     if let Some(old) = &stored
         && old.digest != image.digest
+        && crate::sandbox::has_disk(sandbox_dir)
     {
         change = match on_change {
             OnImageChange::Ask => ask_image_changed()?,
@@ -282,6 +285,10 @@ pub async fn prepare(
                 messages::oci::OLD_IMAGE_UNAVAILABLE
             );
         } else {
+            // Reset the disk before the record changes. If the download
+            // fails, the next start then sees no disk and no old image.
+            let pinned = sandbox_dir.to_path().and_then(PinnedDir::pin)?;
+            crate::sandbox::reset_disk(&pinned)?;
             cli::log!(
                 "  {} {}",
                 cli::check(),

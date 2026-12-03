@@ -3773,6 +3773,11 @@ pub mod templates {
         format!("save template {name}: {e:#}")
     }
 
+    /// Shows when the template is saved but its image record is not.
+    pub fn record_image_failed(name: impl Display, e: impl Display) -> String {
+        format!("template {name}: save image record: {e:#}")
+    }
+
     /// Shows when the template to create exists already.
     pub fn template_exists(name: impl Display) -> String {
         format!("template {name} exists, use --force to re-create it")

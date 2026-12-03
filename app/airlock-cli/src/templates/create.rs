@@ -151,18 +151,20 @@ pub(crate) async fn build_template(
     .and_then(|toml| keep_files(data_dir, name, &build.sandbox, &toml, replace));
     drop(lock);
     let build_owner = ImageOwner::TemplateBuild(name.to_string());
+    let mut copied = Ok(());
     if result.is_ok() {
-        // The template is saved already, thus only warn.
         let template_owner = ImageOwner::Template(name.to_string());
-        if let Err(e) = record::copy(&context.db, &build_owner, &template_owner).await {
-            tracing::warn!("copy image record to template {name}: {e:#}");
-        }
+        copied = record::copy(&context.db, &build_owner, &template_owner).await;
         let _ = build.root.remove_dir_all();
     } else {
         remove_except_log(&build);
     }
     let _ = record::remove(&context.db, &build_owner).await;
-    if result? {
+    let replaced = result?;
+    // Only the record keeps the template image. Without it, a sweep
+    // removes the image, thus do not sweep and tell the user.
+    copied.map_err(|e| Exit::error(1, messages::templates::record_image_failed(name, e)))?;
+    if replaced {
         // The old template image can be unused now.
         crate::oci::gc_sweep(&context.db, data_dir).await;
     }
