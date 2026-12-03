@@ -63,6 +63,9 @@ fn sandbox_from_template_installs_only_extra_packs() {
     let owner = ImageOwner::Template("base".into());
     let stored = block_on_local(record::get(&project.context().db, &owner)).unwrap();
     assert!(image.ends_with(&stored.expect("template image record").digest));
+    let build = ImageOwner::TemplateBuild("base".into());
+    let stored = block_on_local(record::get(&project.context().db, &build)).unwrap();
+    assert!(stored.is_none(), "no build record");
     assert_eq!(templates::list(data_dir).len(), 1, "no build directory");
 
     let beta = NewEntry {

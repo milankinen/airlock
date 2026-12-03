@@ -49,7 +49,7 @@ fn sandbox_from_unpinned_template_gets_new_disk_after_tag_rebuild() {
     assert_eq!(template.config.image.as_deref(), Some(name));
     let old_build = ImageRecord {
         digest: format!("sha256:{}", "e".repeat(64)),
-        name: Some(name.to_string()),
+        name: name.to_string(),
     };
     let template_owner = ImageOwner::Template("base".into());
     block_on_local(record::set(&context.db, &template_owner, old_build)).unwrap();

@@ -3,8 +3,8 @@
 //! Older versions kept the image of each sandbox and template in files in
 //! its directory. The move runs one time for each data directory, at the
 //! start of the first command of a new version. It writes a record for each
-//! such file that has a valid digest, and then removes the files. After the
-//! move, the records are the only source of the images in use.
+//! such file that has a valid digest and name, and then removes the files.
+//! After the move, the records are the only source of the images in use.
 
 use super::record::{self, ImageOwner, ImageRecord};
 use crate::data_dir::DataDir;
@@ -21,16 +21,6 @@ const DONE_KEY: &str = "image-files";
 /// Image file of a sandbox or a template of an older version. It was a hard
 /// link to the cache entry, and the link count kept the image.
 const IMAGE_FILE: &str = "image";
-
-/// File with the image digest of a sandbox that an older version imported.
-/// Empty if the digest is not known.
-const IMPORT_MARKER: &str = "image.imported";
-
-/// Largest image file that is read. Real files are a few KB.
-const MAX_IMAGE_FILE: u64 = 4 * 1024 * 1024;
-
-/// Largest import marker that is read. A digest is about 71 bytes.
-const MAX_IMPORT_MARKER: u64 = 256;
 
 /// Move the image files of older versions into image records, if this
 /// was not done before. A record that a start already wrote stays.
@@ -55,7 +45,7 @@ pub async fn migrate_image_files(db: &Db, data_dir: &DataDir) -> anyhow::Result<
         .collect();
     let mut records = Vec::new();
     for (owner, dir) in &found {
-        if let Some(record) = read_files(dir) {
+        if let Some(record) = read_image_file(dir) {
             records.push((owner.key(), serde_json::to_vec(&record)?));
         }
     }
@@ -81,10 +71,8 @@ pub async fn migrate_image_files(db: &Db, data_dir: &DataDir) -> anyhow::Result<
     // files stay, but nothing reads them again.
     if moved {
         for (_, dir) in &found {
-            for file in [IMAGE_FILE, IMPORT_MARKER] {
-                if let Ok(path) = dir.join(file) {
-                    let _ = path.remove_file();
-                }
+            if let Ok(path) = dir.join(IMAGE_FILE) {
+                let _ = path.remove_file();
             }
         }
     }
@@ -123,53 +111,32 @@ fn owner_dirs(
                 return None;
             }
             let dir = root.join(&name).ok()?;
-            let has_file = [IMAGE_FILE, IMPORT_MARKER]
-                .iter()
-                .any(|file| dir.join(file).is_ok_and(|p| p.symlink_metadata().is_ok()));
-            has_file.then(|| (owner(name), dir))
+            dir.join(IMAGE_FILE).ok()?.symlink_metadata().ok()?;
+            Some((owner(name), dir))
         })
         .collect()
 }
 
-/// Read the image of an older version in the directory `dir`: the image
-/// file, else the import marker.
+/// Read the image file of an older version in the directory `dir`. The
+/// file is a copy of a cache entry of the current or an older schema.
 /// Returns:
-///   The record, or `None` if there is no file with a valid digest.
-fn read_files(dir: &VerifiedPath) -> Option<ImageRecord> {
-    let image = dir
+///   The record, or `None` if there is no valid file with a valid digest
+///   and a name.
+fn read_image_file(dir: &VerifiedPath) -> Option<ImageRecord> {
+    let text = dir
         .join(IMAGE_FILE)
-        .ok()
-        .and_then(|path| path.read_to_string_capped(MAX_IMAGE_FILE).ok())
-        .and_then(|json| image_file_record(json.as_bytes()));
-    if image.is_some() {
-        return image;
-    }
-    // An imported sandbox has only the digest.
-    let digest = dir
-        .join(IMPORT_MARKER)
         .ok()?
-        .read_to_string_capped(MAX_IMPORT_MARKER)
+        .read_to_string_capped(super::MAX_IMAGE_FILE)
         .ok()?;
-    let digest = digest.trim();
-    super::is_sha256_digest(digest).then(|| ImageRecord {
-        digest: digest.to_string(),
-        name: None,
-    })
-}
-
-/// Get the image digest and name from an image file. The file is a copy of
-/// a cache entry of the current or an older schema.
-/// Returns:
-///   The record, or `None` if the file is not valid or has no valid digest.
-fn image_file_record(json: &[u8]) -> Option<ImageRecord> {
-    let json: serde_json::Value = serde_json::from_slice(json).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
     // Both have the same place in all known schemas.
     if !matches!(json["schema"].as_str(), Some("v2" | "v3")) {
         return None;
     }
     let digest = json["image_id"].as_str()?.trim();
+    let name = json["name"].as_str()?;
     super::is_sha256_digest(digest).then(|| ImageRecord {
         digest: digest.to_string(),
-        name: json["name"].as_str().map(String::from),
+        name: name.to_string(),
     })
 }

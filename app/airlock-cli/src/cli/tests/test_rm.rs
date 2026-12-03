@@ -64,7 +64,7 @@ impl Project {
         std::fs::write(&image, br#"{"schema":"v2","image_layers":[]}"#).unwrap();
         let record = ImageRecord {
             digest,
-            name: Some(name.to_string()),
+            name: name.to_string(),
         };
         block_on_local(record::set(
             &context.db,

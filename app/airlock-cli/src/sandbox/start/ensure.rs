@@ -340,6 +340,7 @@ pub async fn ensure_sandbox(
     // have install without a question. But the template can have an older
     // definition of a pack, so changed packs get the question.
     let new_disk = !sandbox::has_disk(lock.dir());
+    let owner = ImageOwner::sandbox(lock.dir())?;
     let mut seeded = SeedGuard(None);
     let mut copied = false;
     if new_disk && let Some(template) = template {
@@ -349,7 +350,7 @@ pub async fn ensure_sandbox(
         // The copied disk belongs to the template image. Thus the image step
         // compares the configured image with the template image.
         let template_owner = ImageOwner::Template(template.name.clone());
-        record::copy(&context.db, &template_owner, &ImageOwner::sandbox(lock.dir())?).await?;
+        record::copy(&context.db, &template_owner, &owner).await?;
     }
     let mut state = read_state(&sandbox_dir, answering.can_prompt)?;
     let snapshots = install_snapshots::read(&sandbox_dir);
@@ -383,7 +384,7 @@ pub async fn ensure_sandbox(
     let prepared = prepare_image(
         &context.db,
         &context.data,
-        &ImageOwner::sandbox(lock.dir())?,
+        &owner,
         lock.dir(),
         &values.vm.image,
         vault,

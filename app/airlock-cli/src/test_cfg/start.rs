@@ -126,7 +126,7 @@ pub async fn prepare_image(
     };
     let stored = ImageRecord {
         digest: image.image_id.clone(),
-        name: Some(name.to_string()),
+        name: name.to_string(),
     };
     record::set(db, owner, stored).await?;
     let pin = Some(image.image_id.clone());

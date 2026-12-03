@@ -27,9 +27,8 @@ pub(super) type Table = Database<Str, Bytes>;
 pub(crate) struct ImageRecord {
     /// Image digest.
     pub digest: String,
-    /// Configured image name. `None` if it is not known: the record comes
-    /// from a sandbox that an older version imported.
-    pub name: Option<String>,
+    /// Configured image name.
+    pub name: String,
 }
 
 /// The owner of an image record.
@@ -136,21 +135,6 @@ pub(crate) async fn copy(db: &Db, from: &ImageOwner, to: &ImageOwner) -> anyhow:
             table.put(txn, &to, &bytes)?;
         } else {
             table.delete(txn, &to)?;
-        }
-        Ok(())
-    })
-    .await
-}
-
-/// Give the image record of `from` to `to`. Does nothing if `from` has no
-/// record.
-pub(crate) async fn rename(db: &Db, from: &ImageOwner, to: &ImageOwner) -> anyhow::Result<()> {
-    let table: Table = db.database(DATABASE).await?;
-    let (from, to) = (from.key(), to.key());
-    db.write(move |txn| {
-        if let Some(bytes) = table.get(txn, &from)?.map(<[u8]>::to_vec) {
-            table.put(txn, &to, &bytes)?;
-            table.delete(txn, &from)?;
         }
         Ok(())
     })

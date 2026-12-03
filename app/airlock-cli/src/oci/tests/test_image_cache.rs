@@ -165,16 +165,12 @@ fn stored_digest_is_pinned_only_for_if_not_present_tag_with_registry_source() {
 /// resolves a pin by its digest only, and the old digest is in the same
 /// repository, so a pin gives the old image.
 ///   1. Check that an image stored with another tag gives no pin
-///   2. Check that an imported sandbox, which stores no name, gets no pin
 #[test]
 fn stored_digest_of_another_tag_is_not_pinned() {
     let digest = format!("sha256:{}", "a".repeat(64));
     let tag = ImageRef::auto("debian:trixie-slim");
     let other = named("debian:bookworm-slim", &digest);
     assert!(stored_pin(&tag, Some(&other)).is_none());
-
-    let imported = ImageRecord { digest, name: None };
-    assert!(stored_pin(&tag, Some(&imported)).is_none());
 }
 
 /// Test that a new sandbox takes an image with a pinned digest from the

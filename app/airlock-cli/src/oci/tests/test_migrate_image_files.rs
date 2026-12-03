@@ -19,9 +19,8 @@ fn image_file(img: &OciImage, name: &str) -> String {
 /// that a sweep keeps the images of sandboxes and templates that did not
 /// start since the update.
 ///   1. Cache two images. Give a sandbox and a template the image file of
-///      an older version for them. Give a sandbox an import marker with a
-///      digest, a sandbox an empty marker, and a sandbox an image file and
-///      a record
+///      an older version for them, a sandbox an image file and a record,
+///      and a sandbox an image file without a name
 ///   2. Run the move and check the records, and that the old files are gone
 ///   3. Sweep and check that both images stay
 ///   4. Start the first sandbox with no registry and check that it uses the
@@ -34,7 +33,6 @@ async fn image_files_of_older_version_become_records_and_keep_images() {
     let layer = small_layer(data_dir, "sha256:L1");
     let started_digest = format!("sha256:{}", "a".repeat(64));
     let template_digest = format!("sha256:{}", "b".repeat(64));
-    let marker_digest = format!("sha256:{}", "c".repeat(64));
     let mut started = image(&started_digest, vec![layer.clone()]);
     let template_image = image(&template_digest, vec![layer]);
     for img in [&started, &template_image] {
@@ -53,16 +51,15 @@ async fn image_files_of_older_version_become_records_and_keep_images() {
         image_file(&template_image, "alpine:edge"),
     )
     .unwrap();
-    let imported = sandbox_dir(data_dir, "efgh2345");
-    std::fs::write(real(&imported).join("image.imported"), &marker_digest).unwrap();
-    let unknown = sandbox_dir(data_dir, "ijkm2345");
-    std::fs::write(real(&unknown).join("image.imported"), "").unwrap();
     let restarted = sandbox_dir(data_dir, "npqr2345");
     std::fs::write(
         real(&restarted).join("image"),
         image_file(&started, "alpine:3"),
     )
     .unwrap();
+    let nameless = sandbox_dir(data_dir, "stuv2345");
+    let no_name = serde_json::to_string(&CachedImage::V3(started.clone())).unwrap();
+    std::fs::write(real(&nameless).join("image"), no_name).unwrap();
     let restarted_owner = ImageOwner::Sandbox("npqr2345".into());
     let newer = named("alpine:3.21", &template_digest);
     record::set(&db, &restarted_owner, newer.clone())
@@ -81,23 +78,14 @@ async fn image_files_of_older_version_become_records_and_keep_images() {
             ImageOwner::Template("base".into()),
             Some(named("alpine:edge", &template_digest)),
         ),
-        (
-            ImageOwner::Sandbox("efgh2345".into()),
-            Some(ImageRecord {
-                digest: marker_digest,
-                name: None,
-            }),
-        ),
-        (ImageOwner::Sandbox("ijkm2345".into()), None),
         (restarted_owner, Some(newer)),
+        (ImageOwner::Sandbox("stuv2345".into()), None),
     ];
     for (owner, record) in expected {
         assert_eq!(record::get(&db, &owner).await.unwrap(), record, "{owner:?}");
     }
-    for dir in [&sandbox, &template, &imported, &unknown, &restarted] {
-        for file in ["image", "image.imported"] {
-            assert!(!real(dir).join(file).exists(), "{dir}/{file}");
-        }
+    for dir in [&sandbox, &template, &restarted, &nameless] {
+        assert!(!real(dir).join("image").exists(), "{dir}");
     }
 
     gc_sweep(&db, data_dir).await;

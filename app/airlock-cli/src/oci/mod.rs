@@ -184,12 +184,6 @@ pub async fn prepare(
         change: ImageChange::Unchanged,
         pin: None,
     };
-    let target = Target {
-        db,
-        owner,
-        sandbox_dir,
-        image_name,
-    };
 
     // For the cached image, the pin and the change detection.
     let stored = record::get(db, owner).await?;
@@ -207,7 +201,9 @@ pub async fn prepare(
             || image_cfg.pinned_digest().is_some())
     {
         tracing::debug!("image cache hit for {image_name}");
-        return use_cached_image(&target, img).await.map(unchanged);
+        return use_cached_image(db, owner, sandbox_dir, img)
+            .await
+            .map(unchanged);
     }
 
     let registry_host: String = image_name
@@ -241,7 +237,9 @@ pub async fn prepare(
             if !prompt_resolution_failed(&e)? {
                 return Err(e);
             }
-            return use_cached_image(&target, img).await.map(unchanged);
+            return use_cached_image(db, owner, sandbox_dir, img)
+                .await
+                .map(unchanged);
         }
     };
 
@@ -267,8 +265,9 @@ pub async fn prepare(
             let old_image = cache::image_path(data_dir, &old.digest)
                 .ok()
                 .and_then(|path| read_ready_image(data_dir, &path));
-            if let Some(old) = old_image {
-                return use_cached_image(&target, old)
+            if let Some(mut old) = old_image {
+                old.name.clone_from(image_name);
+                return use_cached_image(db, owner, sandbox_dir, old)
                     .await
                     .map(|image| PreparedImage {
                         image,
@@ -300,7 +299,7 @@ pub async fn prepare(
         owner,
         ImageRecord {
             digest: image.digest.clone(),
-            name: Some(image_name.clone()),
+            name: image_name.clone(),
         },
     )
     .await?;
@@ -330,42 +329,34 @@ pub async fn prepare(
     })
 }
 
-/// The sandbox of a [`prepare`] call, for [`use_cached_image`].
-struct Target<'a> {
-    /// The airlock database with the image records
-    db: &'a Db,
-    /// Owner of the image record
-    owner: &'a ImageOwner,
-    /// Directory of the sandbox
-    sandbox_dir: &'a VerifiedPath,
-    /// Configured image name
-    image_name: &'a str,
-}
-
-/// Finish [`prepare`] with an image that is already cached on disk. Writes
-/// the image record of `target`, makes sure that the overlay dir exists, and
-/// reports the cached image.
+/// Finish [`prepare`] with the cached image `image` of the configured
+/// name. Writes the image record of `owner`, makes sure that the overlay dir
+/// of `sandbox_dir` exists, and reports the cached image.
 ///
 /// The fast path and the resolution-failure fallback both use this, so both
 /// leave the sandbox in the same state as a newly pulled image.
-async fn use_cached_image(target: &Target<'_>, mut image: OciImage) -> anyhow::Result<OciImage> {
+async fn use_cached_image(
+    db: &Db,
+    owner: &ImageOwner,
+    sandbox_dir: &VerifiedPath,
+    image: OciImage,
+) -> anyhow::Result<OciImage> {
     let record = ImageRecord {
         digest: image.image_id.clone(),
-        name: Some(target.image_name.to_string()),
+        name: image.name.clone(),
     };
-    record::set(target.db, target.owner, record).await?;
-    image.name = target.image_name.to_string();
+    record::set(db, owner, record).await?;
     cli::log!(
         "  {} {}",
         cli::check(),
         messages::oci::image_cached(cli::dim(&image.image_id[..19.min(image.image_id.len())]))
     );
-    target.sandbox_dir.join("overlay")?.mkdirs()?;
+    sandbox_dir.join("overlay")?.mkdirs()?;
     Ok(image)
 }
 
 /// Check that `digest` has the form `sha256:<64 lowercase hex digits>`.
-pub(super) fn is_sha256_digest(digest: &str) -> bool {
+fn is_sha256_digest(digest: &str) -> bool {
     digest.strip_prefix("sha256:").is_some_and(|hex| {
         hex.len() == 64
             && hex
@@ -455,15 +446,11 @@ fn read_image_json(path: &VerifiedPath) -> Option<String> {
 ///
 /// Returns:
 ///   The pinned reference, or `None` if no pin applies. Local engines get
-///   none: they store an image ID, not a registry digest. A changed or
-///   unknown name gets none: the old digest can exist in the repository of
-///   the new tag.
+///   none: they store an image ID, not a registry digest. A changed name
+///   gets none: the old digest can exist in the repository of the new tag.
 fn stored_pin(image_cfg: &ImageRef, stored: Option<&ImageRecord>) -> Option<ImageRef> {
-    let stored = stored?;
-    let digest = &stored.digest;
-    // An unknown name counts as an other name.
-    let same_name = stored.name.as_ref() == Some(&image_cfg.name);
-    let pin = same_name
+    let ImageRecord { digest, name } = stored?;
+    let pin = *name == image_cfg.name
         && image_cfg.pull_policy == PullPolicy::IfNotPresent
         && image_cfg.pinned_digest().is_none()
         && matches!(
@@ -545,7 +532,7 @@ fn sandbox_image(
         // A new sandbox from a template uses this.
         (Some(pinned), None) => pinned,
         (Some(pinned), Some(stored)) if stored.digest == pinned => pinned,
-        (None, Some(stored)) if stored.name.as_ref() == Some(&image_cfg.name) => &stored.digest,
+        (None, Some(stored)) if stored.name == image_cfg.name => &stored.digest,
         _ => return None,
     };
     let mut image = read_ready_image(data_dir, &cache::image_path(data_dir, digest).ok()?)?;

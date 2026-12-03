@@ -91,7 +91,7 @@ fn sandbox_dir(data_dir: &DataDir, id: &str) -> VerifiedPath {
 fn named(name: &str, digest: &str) -> ImageRecord {
     ImageRecord {
         digest: digest.to_string(),
-        name: Some(name.to_string()),
+        name: name.to_string(),
     }
 }
 
