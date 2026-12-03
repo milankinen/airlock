@@ -129,6 +129,12 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    // A failure only delays the move to the next command. Until then, a
+    // cache cleanup can remove an image that only an old image file keeps,
+    // and the next start downloads it again.
+    if let Err(e) = oci::migrate_image_files(&context.db, &context.data).await {
+        tracing::warn!("move image files of older versions: {e:#}");
+    }
 
     let local = LocalSet::new();
     let exit_code = local

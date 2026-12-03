@@ -1978,10 +1978,6 @@ pub mod oci {
     pub const IMAGE_CHANGED_NEEDS_TERMINAL: &str =
         "sandbox image has been changed, run in a terminal or pass --yes";
 
-    /// Error when the old image of an imported sandbox is not known, and
-    /// `--yes` would re-create the sandbox and delete its disk.
-    pub const IMPORTED_IMAGE_UNKNOWN: &str = "image of the imported sandbox is unknown and --yes cannot re-create it, run in a terminal without --yes";
-
     /// Error when the user aborts a question.
     pub const ABORTED_BY_USER: &str = "aborted by user";
 
@@ -1999,17 +1995,6 @@ pub mod oci {
 
     /// Error line when the registry refuses the credentials.
     pub const AUTH_FAILED_RETRY: &str = "authentication failed, try again";
-
-    /// Error when the image file cannot get a hardlink in the sandbox directory.
-    pub fn hardlink_image_failed(
-        image_path: impl Display,
-        sandbox_image: impl Display,
-        err: impl Display,
-    ) -> String {
-        format!(
-            "cannot hardlink {image_path} to {sandbox_image}: {err}, both must be on one filesystem"
-        )
-    }
 
     /// Error when the image has no layers.
     pub fn image_has_no_layers(image_id: impl Display) -> String {

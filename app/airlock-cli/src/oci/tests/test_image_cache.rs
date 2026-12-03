@@ -1,18 +1,11 @@
-//! Tests for the cached image entries, the sandbox image links and the
-//! garbage collector of the OCI cache.
+//! Tests for the cached image entries, the image records and the garbage
+//! collector of the OCI cache.
 
 use airlock_test_utils::temp_dir;
 
 use super::*;
-
-/// Cache a small layer as `digest` and return its layer key.
-fn small_layer(data_dir: &DataDir, digest: &str) -> String {
-    cache_layer(
-        data_dir,
-        digest,
-        &LayerTar::default().file("marker", "x").gz(),
-    )
-}
+use crate::oci::record;
+use crate::test_cfg::vault::{MemoryStorage, vault_with};
 
 /// Whether the layer `key` exists in the layer cache.
 fn layer_exists(data_dir: &DataDir, key: &str) -> bool {
@@ -51,17 +44,20 @@ fn cached_image_is_ready_only_while_all_its_layers_exist() {
     assert!(read_ready_image(data_dir, &empty).is_none());
 }
 
-/// Test that the GC sweep keeps only the images that a sandbox links to and
-/// their layers, and removes all staging leftovers.
-///   1. Cache a live image (linked by a sandbox) and an orphan image that
-///      share one layer
+/// Test that the GC sweep keeps only the images that an image record names
+/// and their layers, removes all staging leftovers, and removes the record
+/// of a sandbox that is gone.
+///   1. Cache a live image (named by a sandbox record) and an orphan image
+///      that share one layer
 ///   2. Add staging leftovers to the layer cache
 ///   3. Sweep and check that only the live image and its layers stay
-///   4. Remove the sandbox, sweep again and check that all is gone
-#[test]
-fn gc_sweep_keeps_only_images_linked_by_sandboxes_and_their_layers() {
+///   4. Remove the sandbox directory, sweep again and check that all is gone,
+///      also the record
+#[tokio::test]
+async fn gc_sweep_keeps_only_images_named_by_records_and_their_layers() {
     let home = temp_dir();
     let data_dir = &data_dir_at(home.path());
+    let db = open_db(data_dir);
     let shared = small_layer(data_dir, "sha256:shared");
     let own = small_layer(data_dir, "sha256:own");
     let orphaned = small_layer(data_dir, "sha256:orphaned");
@@ -69,19 +65,19 @@ fn gc_sweep_keeps_only_images_linked_by_sandboxes_and_their_layers() {
     let orphan = image("sha256:orphan", vec![orphaned.clone(), shared.clone()]);
     let live_path = real(&cache::image_path(data_dir, &live.image_id).unwrap());
     let orphan_path = real(&cache::image_path(data_dir, &orphan.image_id).unwrap());
+    write_cached_image(data_dir, &live.image_id, &live).unwrap();
     write_cached_image(data_dir, &orphan.image_id, &orphan).unwrap();
-    let sandbox = data_dir.sandboxes.join("box").unwrap();
-    std::fs::create_dir_all(real(&sandbox)).unwrap();
-    let sandbox_image = sandbox.join("image").unwrap();
-    // The second call must see the existing link and do nothing.
-    ensure_image_hardlink(data_dir, &sandbox_image, &live).unwrap();
-    ensure_image_hardlink(data_dir, &sandbox_image, &live).unwrap();
+    let sandbox = sandbox_dir(data_dir, BOX_ID);
+    let owner = ImageOwner::Sandbox(BOX_ID.to_string());
+    record::set(&db, &owner, named("alpine:3.19", &live.image_id))
+        .await
+        .unwrap();
     let layers = real(&cache::layers_root(data_dir).unwrap());
     std::fs::write(layers.join("abc.download.tmp"), b"").unwrap();
     std::fs::write(layers.join("def.download"), b"").unwrap();
     std::fs::create_dir_all(layers.join("ghi.tmp")).unwrap();
 
-    gc_sweep(data_dir);
+    gc_sweep(&db, data_dir).await;
 
     assert!(live_path.exists());
     assert!(!orphan_path.exists());
@@ -97,65 +93,11 @@ fn gc_sweep_keeps_only_images_linked_by_sandboxes_and_their_layers() {
     assert_eq!(left, expected);
 
     std::fs::remove_dir_all(real(&sandbox)).unwrap();
-    gc_sweep(data_dir);
+    gc_sweep(&db, data_dir).await;
 
     assert!(!live_path.exists());
     assert!(!layer_exists(data_dir, &own) && !layer_exists(data_dir, &shared));
-}
-
-/// Test that the sandbox image link is made again when the cache entry is
-/// gone, so that the GC does not remove the image of a live sandbox.
-///   1. Link a sandbox to a cached image
-///   2. Remove the cache entry and link again
-///   3. Sweep and check that the image entry exists and is ready
-#[test]
-fn sandbox_image_link_is_restored_when_cache_entry_was_wiped() {
-    let home = temp_dir();
-    let data_dir = &data_dir_at(home.path());
-    let live = image("sha256:live", vec![small_layer(data_dir, "sha256:L1")]);
-    let live_path = cache::image_path(data_dir, &live.image_id).unwrap();
-    let sandbox_image = data_dir.root.join("image").unwrap();
-    ensure_image_hardlink(data_dir, &sandbox_image, &live).unwrap();
-
-    std::fs::remove_file(real(&live_path)).unwrap();
-    ensure_image_hardlink(data_dir, &sandbox_image, &live).unwrap();
-
-    gc_sweep(data_dir);
-    assert_eq!(
-        read_ready_image(data_dir, &live_path).unwrap().image_id,
-        "sha256:live"
-    );
-}
-
-/// Test that a symlink at the `image` file of a sandbox is not followed. A
-/// followed link lets airlock read or link a host file.
-///   1. Write a host file and put a symlink to it at the sandbox `image`
-///   2. Check that the image read ignores the link
-///   3. Link the sandbox to a cached image
-///   4. Check that the host file did not change and that `image` is now a
-///      hard link to the cache entry
-#[test]
-fn planted_sandbox_image_symlink_is_not_followed() {
-    use std::os::unix::fs::MetadataExt;
-
-    let home = temp_dir();
-    let data_dir = &data_dir_at(home.path());
-    let victim = home.path().join("victim.json");
-    let live = image("sha256:live", vec![small_layer(data_dir, "sha256:L1")]);
-    let json = serde_json::to_vec(&CachedImage::V3(live.clone())).unwrap();
-    std::fs::write(&victim, &json).unwrap();
-    std::os::unix::fs::symlink(&victim, home.path().join("image")).unwrap();
-    let sandbox_image = data_dir.root.join("image").unwrap();
-
-    assert!(read_cached_image(&sandbox_image).is_none());
-    ensure_image_hardlink(data_dir, &sandbox_image, &live).unwrap();
-
-    assert_eq!(std::fs::read(&victim).unwrap(), json);
-    let link = std::fs::symlink_metadata(home.path().join("image")).unwrap();
-    let entry =
-        std::fs::metadata(real(&cache::image_path(data_dir, &live.image_id).unwrap())).unwrap();
-    assert!(link.is_file());
-    assert_eq!((link.dev(), link.ino()), (entry.dev(), entry.ino()));
+    assert_eq!(record::get(&db, &owner).await.unwrap(), None);
 }
 
 /// Test that the sweep does not follow a symlink or open a FIFO in the
@@ -165,8 +107,8 @@ fn planted_sandbox_image_symlink_is_not_followed() {
 ///      images dir
 ///   2. Make a FIFO in the images dir
 ///   3. Sweep and check that the layer is gone and both entries stay
-#[test]
-fn gc_sweep_skips_symlink_and_fifo_in_images_dir() {
+#[tokio::test]
+async fn gc_sweep_skips_symlink_and_fifo_in_images_dir() {
     let home = temp_dir();
     let data_dir = &data_dir_at(home.path());
     let layer = small_layer(data_dir, "sha256:L1");
@@ -180,49 +122,12 @@ fn gc_sweep_skips_symlink_and_fifo_in_images_dir() {
     // SAFETY: `fifo` is a valid C string.
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
 
-    gc_sweep(data_dir);
+    gc_sweep(&open_db(data_dir), data_dir).await;
 
     assert!(!layer_exists(data_dir, &layer));
     assert!(std::fs::symlink_metadata(images.join("link")).is_ok());
     assert!(std::fs::symlink_metadata(images.join("fifo")).is_ok());
     assert!(host.exists());
-}
-
-/// Test that `--yes` never re-creates an imported sandbox with a disk and an
-/// unknown old image, because the re-create deletes the imported disk.
-///   1. Make a sandbox dir with a disk and an empty import marker
-///   2. Check that `Recreate` stops with `ImportedImageUnknown`, and that
-///      `Ask` and `Refuse` stay
-///   3. Write a known digest into the marker and check that `Recreate` stays
-///   4. Remove the disk and check that `Recreate` stays
-#[test]
-fn recreate_of_imported_sandbox_with_unknown_image_stops() {
-    let tmp = temp_dir();
-    let dir = crate::test_cfg::oci::verified_dir(tmp.path());
-    std::fs::write(tmp.path().join(crate::vm::disk::DISK_FILE), "disk").unwrap();
-    std::fs::write(tmp.path().join(IMPORT_MARKER), "").unwrap();
-
-    assert!(matches!(
-        guard_recreate(&dir, OnImageChange::Recreate),
-        Err(ImageChangeStop::ImportedImageUnknown)
-    ));
-    for mode in [OnImageChange::Ask, OnImageChange::Refuse] {
-        assert_eq!(guard_recreate(&dir, mode).unwrap(), mode);
-    }
-
-    let digest = format!("sha256:{}", "a".repeat(64));
-    std::fs::write(tmp.path().join(IMPORT_MARKER), digest).unwrap();
-    assert_eq!(
-        guard_recreate(&dir, OnImageChange::Recreate).unwrap(),
-        OnImageChange::Recreate
-    );
-
-    std::fs::write(tmp.path().join(IMPORT_MARKER), "").unwrap();
-    std::fs::remove_file(tmp.path().join(crate::vm::disk::DISK_FILE)).unwrap();
-    assert_eq!(
-        guard_recreate(&dir, OnImageChange::Recreate).unwrap(),
-        OnImageChange::Recreate
-    );
 }
 
 /// Test that only an `if-not-present` tag with a registry source pins the
@@ -235,7 +140,7 @@ fn stored_digest_is_pinned_only_for_if_not_present_tag_with_registry_source() {
     let digest = format!("sha256:{}", "a".repeat(64));
     let tag = ImageRef::auto("alpine:3");
     assert_eq!(
-        stored_pin(&tag, Some(&format!("{digest}\n"))).map(|r| r.name),
+        stored_pin(&tag, Some(&named("alpine:3", &digest))).map(|r| r.name),
         Some(format!("alpine:3@{digest}"))
     );
 
@@ -249,10 +154,27 @@ fn stored_digest_is_pinned_only_for_if_not_present_tag_with_registry_source() {
         ..tag.clone()
     };
     for cfg in [&if_changed, &pinned, &docker] {
-        assert!(stored_pin(cfg, Some(&digest)).is_none(), "{cfg:?}");
+        let stored = named(&cfg.name, &digest);
+        assert!(stored_pin(cfg, Some(&stored)).is_none(), "{cfg:?}");
     }
     assert!(stored_pin(&tag, None).is_none());
-    assert!(stored_pin(&tag, Some("sha256:short")).is_none());
+    assert!(stored_pin(&tag, Some(&named("alpine:3", "sha256:short"))).is_none());
+}
+
+/// Test that a changed tag does not pin the stored digest. The registry
+/// resolves a pin by its digest only, and the old digest is in the same
+/// repository, so a pin gives the old image.
+///   1. Check that an image stored with another tag gives no pin
+///   2. Check that an imported sandbox, which stores no name, gets no pin
+#[test]
+fn stored_digest_of_another_tag_is_not_pinned() {
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let tag = ImageRef::auto("debian:trixie-slim");
+    let other = named("debian:bookworm-slim", &digest);
+    assert!(stored_pin(&tag, Some(&other)).is_none());
+
+    let imported = ImageRecord { digest, name: None };
+    assert!(stored_pin(&tag, Some(&imported)).is_none());
 }
 
 /// Test that a new sandbox takes an image with a pinned digest from the
@@ -260,13 +182,14 @@ fn stored_digest_is_pinned_only_for_if_not_present_tag_with_registry_source() {
 /// still goes to the resolve. Offline starts and test setups need this.
 ///   1. Cache an image with one layer under its digest
 ///   2. Prepare a new sandbox with `<name>@<digest>` of an unknown host and
-///      check that the sandbox links to the cached image
-///   3. Link a second sandbox to an other image, prepare it with the same
-///      pinned reference, and check that the resolve fails on the host
-#[test]
-fn pinned_digest_in_cache_is_used_without_resolve() {
+///      check that its record names the cached image
+///   3. Give a second sandbox a record of an other image, prepare it with the
+///      same pinned reference, and check that the resolve fails on the host
+#[tokio::test]
+async fn pinned_digest_in_cache_is_used_without_resolve() {
     let tmp = temp_dir();
     let data_dir = &data_dir_at(tmp.path());
+    let db = open_db(data_dir);
     let digest = format!("sha256:{}", "b".repeat(64));
     let cached = image(&digest, vec![small_layer(data_dir, "sha256:L1")]);
     write_cached_image(data_dir, &digest, &cached).unwrap();
@@ -275,30 +198,99 @@ fn pinned_digest_in_cache_is_used_without_resolve() {
         ..ImageRef::auto(format!("airlock-test.invalid/none@{digest}"))
     };
     let vault = Vault::for_storage_type(crate::vault::VaultStorageType::Disabled);
-    let sandbox = |name: &str| {
-        let dir = data_dir.sandboxes.join(name).unwrap();
-        std::fs::create_dir_all(real(&dir)).unwrap();
-        dir
-    };
-    let prepare_box = |dir: &VerifiedPath| {
-        airlock_test_utils::block_on_local(prepare(
+    let prepare_box = |owner, dir| {
+        prepare(
+            &db,
             data_dir,
+            owner,
             dir,
             &image_cfg,
             &vault,
             OnImageChange::Refuse,
-        ))
+        )
     };
 
-    let new = sandbox("new");
-    let prepared = prepare_box(&new).unwrap();
+    let new = ImageOwner::Sandbox(BOX_ID.into());
+    let new_dir = sandbox_dir(data_dir, BOX_ID);
+    let prepared = prepare_box(&new, &new_dir).await.unwrap();
     assert_eq!(prepared.image.image_id, digest);
     assert_eq!(prepared.change, ImageChange::Unchanged);
-    let linked = read_ready_image(data_dir, &new.join("image").unwrap()).unwrap();
-    assert_eq!(linked.image_id, digest);
+    let stored = record::get(&db, &new).await.unwrap().unwrap();
+    assert_eq!(stored.digest, digest);
 
-    let changed = sandbox("changed");
-    let other = image("sha256:other", vec![small_layer(data_dir, "sha256:L2")]);
-    ensure_image_hardlink(data_dir, &changed.join("image").unwrap(), &other).unwrap();
-    assert!(prepare_box(&changed).is_err());
+    let changed = ImageOwner::Sandbox("efgh2345".into());
+    let other = format!("sha256:{}", "c".repeat(64));
+    record::set(&db, &changed, named(&image_cfg.name, &other))
+        .await
+        .unwrap();
+    let changed_dir = sandbox_dir(data_dir, "efgh2345");
+    assert!(prepare_box(&changed, &changed_dir).await.is_err());
+}
+
+/// Test that two sandboxes with different names for one digest each keep
+/// their own name. The cached image is shared, but each sandbox has its own
+/// record. Otherwise a moved tag gives an image change although the config
+/// did not change, and `airlock exec` finds no image.
+///   1. Cache one image, and give two sandboxes records with different names
+///      for it
+///   2. Start each sandbox two times. No registry is available, so a start
+///      works only with the cached image
+///   3. Check that each sandbox has the image for its own name only
+#[tokio::test]
+async fn sandboxes_with_different_names_for_one_image_keep_own_names() {
+    let home = temp_dir();
+    let data_dir = &data_dir_at(home.path());
+    let db = open_db(data_dir);
+    let vault = vault_with(MemoryStorage::default(), &[]);
+    let bookworm = ImageRef {
+        resolution: Resolution::Registry,
+        insecure: true,
+        ..ImageRef::auto("127.0.0.1:1/debian:bookworm")
+    };
+    let twelve = ImageRef {
+        name: "127.0.0.1:1/debian:12".to_string(),
+        ..bookworm.clone()
+    };
+    let shared = image("sha256:shared", vec![small_layer(data_dir, "sha256:L1")]);
+    write_cached_image(data_dir, &shared.image_id, &shared).unwrap();
+    let boxes = [(BOX_ID, &bookworm), ("efgh2345", &twelve)].map(|(id, cfg)| {
+        (
+            ImageOwner::Sandbox(id.to_string()),
+            sandbox_dir(data_dir, id),
+            cfg,
+        )
+    });
+    for (owner, _, cfg) in &boxes {
+        record::set(&db, owner, named(&cfg.name, &shared.image_id))
+            .await
+            .unwrap();
+    }
+
+    for _ in 0..2 {
+        for (owner, dir, cfg) in &boxes {
+            let prepared = prepare(
+                &db,
+                data_dir,
+                owner,
+                dir,
+                cfg,
+                &vault,
+                OnImageChange::Refuse,
+            )
+            .await
+            .unwrap();
+            assert_eq!(prepared.change, ImageChange::Unchanged);
+            assert_eq!(prepared.image.name, cfg.name);
+        }
+    }
+    for (owner, _, cfg) in &boxes {
+        let load = |cfg| load_sandbox_image(&db, data_dir, owner, cfg);
+        assert!(load(cfg).await.unwrap().is_some());
+        let other = if cfg.name == bookworm.name {
+            &twelve
+        } else {
+            &bookworm
+        };
+        assert!(load(other).await.unwrap().is_none());
+    }
 }

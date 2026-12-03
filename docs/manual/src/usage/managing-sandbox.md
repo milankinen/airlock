@@ -154,8 +154,7 @@ The VM uses Unix sockets in the data directory, and the length of a
 socket path has a limit. If the path is longer, `airlock start` stops
 with an error.
 
-The data directory also holds the image cache. Keep it on one file
-system: airlock links each sandbox to its cached image with a hard link.
+The data directory also holds the image cache.
 
 Older airlock versions kept the image cache in `~/.cache/airlock`. If the
 data directory does not exist, airlock moves this cache to the data

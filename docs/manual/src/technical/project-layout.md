@@ -64,10 +64,10 @@ A template directory is `<data>/templates/<name>/`. See
   installs.json                  # pack install records
   pack-snapshots.json            # copies of the installed pack files
   ca.json                        # CA keypair of the build sandbox
-  image                          # link to the cached image
 ```
 
-The `image` link keeps the cached image from cleanup. A build runs in
+The image record of the template keeps the cached image from cleanup
+(see [Image cache](#image-cache)). A build runs in
 `<data>/templates/.build-<name>/`. After a failed build, only the install
 log (`sandbox/installs.log`) stays there.
 
@@ -92,7 +92,6 @@ holds:
   run.lock                       # flock: held while the sandbox process lives
   startup.lock                   # flock: one starter of the sandbox process at a time
   cli.sock                       # Unix socket of the sandbox process (CLI RPC)
-  image                          # hard link to images/<digest> JSON
   airlock.log                    # tracing log of the last runs
   installs.log                   # output of the last install boot
 ```
@@ -137,20 +136,29 @@ extract it only once. The platform follows the host architecture:
 
 Each `images/<digest>` entry is a single JSON file with the serialized
 `OciImage` (in a `{"schema":"v2", …}` envelope for forward-compatible
-schema changes). airlock writes it atomically with a `.tmp` rename, and
-then hard-links it into the sandbox at `image`. A link count greater
-than 1 on the cached file means that at least one sandbox uses the image.
-This prevents GC. The hard link needs the sandbox and the cache on one
-file system.
+schema changes). airlock writes it atomically with a `.tmp` rename.
+Sandboxes with the same image digest share the entry. The entry has no
+image name.
 
 A `<digest>/` layer directory only exists through the atomic rename
 from `<digest>.tmp/`. Thus its presence is the completion marker, and no
 separate `.ok` file is necessary.
 
-The sandbox `image` file has two purposes. It is the GC reference of the
-sandbox, and it is the stored-image source: it gives the full cached
-`OciImage`, with the digest that shows image changes across runs. When
-the digest changes, the guest resets the overlay upper layer.
+The airlock database has one image record for each sandbox, each
+template and each template build. A record holds the image digest and
+the configured image name. The record has these purposes:
+
+* GC keeps the images that the records name. It removes the records of
+  sandboxes and templates that are gone.
+* `airlock start` compares the digest with the configured image. A
+  different digest is an image change. When the digest changes, the
+  guest resets the overlay upper layer.
+* `airlock exec` gets the image of the last start from the record.
+* A new sandbox from a template gets a copy of the template record.
+
+Older versions kept an `image` file in each sandbox and template
+directory. The first command of a newer version moves these files into
+image records one time, and then removes them.
 
 ## Locking
 
