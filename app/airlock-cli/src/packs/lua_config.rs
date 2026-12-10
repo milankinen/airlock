@@ -42,9 +42,9 @@ struct Fail(String);
 ///  - `pack.version`: String, or nil for a pack with no versions.
 ///  - `pack.args`: Arg values of the entry, defaults included. A bool arg
 ///    is a boolean, a choice arg is a string.
-///  - `pack.directory`: Absolute host path of the pack directory. The
-///    pack decides what to keep there. The agent packs keep the host side
-///    of their mounts in it.
+///  - `pack.directory`: Absolute host path of the pack directory in the
+///    share of the pack entry. The pack decides what to keep there. The
+///    agent packs keep the host side of their mounts in it.
 ///  - `fail(message)`: Stops with the config error
 ///    `pack <name>: <message>`.
 ///  - `ip.private_ranges()`: List of the address ranges that are not

@@ -29,7 +29,7 @@ config.network = {
     },
 }
 
--- Shared by all sandboxes that use this pack.
+-- Shared by the sandboxes that use this pack with the same pack share.
 config.mounts = {
     ["copilot-session"] = {
         source = pack.directory .. "/copilot",

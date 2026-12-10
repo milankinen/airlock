@@ -39,8 +39,9 @@ pub(crate) struct DataDir {
     pub images: VerifiedPath,
     /// The OCI layer cache (`oci/layers/`).
     pub layers: VerifiedPath,
-    /// The host side of the pack mounts (`share/all/packs/`).
-    pub packs: VerifiedPath,
+    /// The host directories that sandboxes share (`share/`). Each share
+    /// has the host side of the pack mounts in `<share>/packs/`.
+    pub share: VerifiedPath,
     /// The fallback CLI sockets (`sock/`).
     pub sock: VerifiedPath,
     /// Support files (`support/`). On macOS, the notifier app of the
@@ -68,7 +69,7 @@ impl DataDir {
             vm: root.join("vm")?,
             images: root.join("oci/images")?,
             layers: root.join("oci/layers")?,
-            packs: root.join("share/all/packs")?,
+            share: root.join("share")?,
             sock: root.join("sock")?,
             support: root.join("support")?,
             root,
