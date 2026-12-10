@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 
 use crate::config::config_values::Policy;
 use crate::network::Network;
+use crate::network::target::SecretSlot;
 use crate::test_cfg::network::*;
 
 /// The network of a project with `toml` as its `airlock.toml`.
@@ -181,11 +182,11 @@ fn inject_rules_from_config_attach_secrets_only_to_their_targets() {
         ("other.example.com", 443, vec![]),
     ] {
         let target = built.network.resolve_target(host, port);
-        let got: Vec<&str> = target.secrets.iter().map(|s| s.name.as_str()).collect();
+        let got: Vec<&str> = target.secrets.iter().map(SecretSlot::name).collect();
         assert_eq!(got, names, "{host}:{port}");
     }
     let target = built.network.resolve_target("api.example.com", 443);
-    assert_eq!(target.secrets[0].real, token.real);
+    assert_eq!(target.secrets[0].current().real, token.real);
 }
 
 /// A config with an enabled and a disabled passthrough rule, plus `other`.

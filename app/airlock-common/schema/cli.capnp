@@ -7,7 +7,8 @@ using Monitor = import "monitor.capnp";
 # CLI server interface. The sandbox process serves it on a Unix socket for
 # clients that attach to the running sandbox: `airlock exec` (new
 # processes in the container), `airlock network forward` (ad-hoc port
-# forwards) and `airlock acp` (host MCP servers for an editor agent). It
+# forwards), `airlock acp` (host MCP servers for an editor agent) and
+# `airlock secrets reload` (new values of injected secrets). It
 # is separate from the supervisor vsock RPC. It uses the process I/O and
 # port forward types of the supervisor schema.
 interface CliService {
@@ -67,6 +68,33 @@ interface CliService {
     policy      :Monitor.Policy,
   );
 
+  # The secrets that the network rules of the sandbox inject: the masked
+  # `[env]` entries with their value templates from the config. The client
+  # resolves the templates on the host and gives the values to
+  # `updateSecrets`. The list has no values.
+  injectedSecrets @9 () -> (secrets :List(SecretTemplate));
+
+  # Replaces the real values of injected secrets while the sandbox runs.
+  # The guest keeps its surrogates. Requests that start after the call use
+  # the new values, also on open connections. The server checks all values
+  # first. If one is not valid, no value changes and the call fails.
+  # `changed` has the names whose value changed.
+  updateSecrets @10 (secrets :List(SecretValue)) -> (changed :List(Text));
+}
+
+# The value template of one injected secret (see `injectedSecrets`).
+struct SecretTemplate {
+  name     @0 :Text;
+  # The `value` of the `[env]` entry, with `${NAME}` references.
+  template @1 :Text;
+  # `true` if the `[env]` entry is optional.
+  optional @2 :Bool;
+}
+
+# The new real value of one injected secret (see `updateSecrets`).
+struct SecretValue {
+  name  @0 :Text;
+  value @1 :Text;
 }
 
 # A message of the sandbox for the user, for example a warning of the

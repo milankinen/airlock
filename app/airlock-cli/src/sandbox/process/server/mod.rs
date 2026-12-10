@@ -6,6 +6,8 @@
 //!    the sandbox while it runs
 //!  * `airlock acp` serves more host MCP servers to the sandbox while it
 //!    runs
+//!  * `airlock secrets reload` gives new values for the secrets that the
+//!    network injects
 //!
 //! Each connection holds the sandbox. The sandbox stops when the last
 //! connection closes, or when a client requests a stop. After the stop
@@ -25,7 +27,7 @@ pub mod monitor;
 pub mod notices;
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
 use airlock_common::cli_capnp::*;
@@ -36,9 +38,9 @@ use tokio::task::JoinSet;
 use self::connections::{ConnectionTracker, Hold};
 use self::monitor::MonitorFeed;
 use self::notices::NoticeLog;
-use crate::config::config_values::Network as NetworkConfig;
+use crate::config::config_values::{EnvVar, Network as NetworkConfig};
 use crate::messages;
-use crate::network::NetworkControl;
+use crate::network::{LiveSecrets, NetworkControl};
 use crate::rpc::{Process, ProcessEvent, Supervisor};
 use crate::util::verified_path::VerifiedPath;
 
@@ -65,6 +67,15 @@ impl ForwardRules {
             from_host_guest_ports: reverse.iter().map(|(_, guest)| *guest).collect(),
         }
     }
+}
+
+/// The secrets that the network injects, which clients can update while
+/// the sandbox runs.
+pub struct SecretUpdates {
+    /// Live values of the injected secrets.
+    pub live: LiveSecrets,
+    /// `[env]` entries of the config of the run, for the value templates.
+    pub env: BTreeMap<String, EnvVar>,
 }
 
 /// Defaults of the processes that clients start in the sandbox.
@@ -106,6 +117,7 @@ impl Drop for SockGuard {
 ///    waits on it for the stop
 ///  - `notices`: Notice log of the sandbox
 ///  - `monitor`: Sources of the monitor feed
+///  - `secrets`: Injected secrets that clients can update
 ///  - `first`: A client connection that the server serves before the
 ///    socket file exists
 ///
@@ -123,6 +135,7 @@ pub async fn serve(
     tracker: Rc<ConnectionTracker>,
     notices: NoticeLog,
     monitor: MonitorFeed,
+    secrets: SecretUpdates,
     first: Option<FirstClient>,
 ) {
     let shared = Rc::new(Shared {
@@ -132,6 +145,7 @@ pub async fn serve(
         tracker,
         notices,
         monitor,
+        secrets,
     });
     let mut connections = JoinSet::new();
     // The first client is served before the bind. Thus no client of the
@@ -213,6 +227,7 @@ struct Shared {
     tracker: Rc<ConnectionTracker>,
     notices: NoticeLog,
     monitor: MonitorFeed,
+    secrets: SecretUpdates,
 }
 
 /// The `CliService` Cap'n Proto interface for one client connection.
@@ -414,6 +429,54 @@ impl cli_service::Server for CliServiceImpl {
         out.set_control(control);
         out.set_project_path(&self.monitor.project_path);
         out.set_policy(crate::rpc::monitor::policy_to_rpc(policy));
+        Ok(())
+    }
+
+    async fn injected_secrets(
+        self: Rc<Self>,
+        _params: cli_service::InjectedSecretsParams,
+        mut results: cli_service::InjectedSecretsResults,
+    ) -> Result<(), capnp::Error> {
+        // Each live secret comes from an `[env]` entry. A name with no
+        // entry cannot occur, and is left out.
+        let entries: Vec<(&str, &EnvVar)> = self
+            .secrets
+            .live
+            .names()
+            .filter_map(|name| self.secrets.env.get(name).map(|entry| (name, entry)))
+            .collect();
+        let mut list = results.get().init_secrets(list_len(entries.len())?);
+        for (i, (name, entry)) in (0..).zip(entries) {
+            let mut item = list.reborrow().get(i);
+            item.set_name(name);
+            item.set_template(&entry.value);
+            item.set_optional(entry.optional);
+        }
+        Ok(())
+    }
+
+    async fn update_secrets(
+        self: Rc<Self>,
+        params: cli_service::UpdateSecretsParams,
+        mut results: cli_service::UpdateSecretsResults,
+    ) -> Result<(), capnp::Error> {
+        let mut values = BTreeMap::new();
+        for item in params.get()?.get_secrets()? {
+            values.insert(
+                item.get_name()?.to_str()?.to_string(),
+                item.get_value()?.to_str()?.to_string(),
+            );
+        }
+        let changed = self
+            .secrets
+            .live
+            .update(&values)
+            .map_err(|e| capnp::Error::failed(e.to_string()))?;
+        tracing::info!("secrets updated: {}", changed.join(", "));
+        let mut list = results.get().init_changed(list_len(changed.len())?);
+        for (i, name) in (0..).zip(&changed) {
+            list.set(i, name);
+        }
         Ok(())
     }
 }
