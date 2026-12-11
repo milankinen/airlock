@@ -5,13 +5,14 @@
 //! runs, or it takes the sandbox locks and starts the sandbox process. The
 //! client then uses the sandbox through its connection: it runs
 //! processes in the guest, shows the monitor, adds port forwards and MCP
-//! servers, and releases or stops the sandbox. Each connection holds the
-//! sandbox until it closes or the client releases it.
+//! servers, gives new values for injected secrets, and releases or stops
+//! the sandbox. Each connection holds the sandbox until it closes or the
+//! client releases it.
 //!
 //! Contains also the sandbox process itself: the init protocol with its
 //! parent, the server for the clients, and the VM runtime.
 
-submodules!(attach, child, client, forward, launch, server);
+submodules!(attach, child, client, forward, launch, secrets, server);
 submodules!(pub(super) init, vm);
 
 #[cfg(test)]
@@ -32,6 +33,7 @@ use self::client::{Located, Session, StartedProcess};
 pub use self::forward::{ForwardMode, ForwardReport};
 use self::init::{Mode, StartArgs};
 pub use self::launch::ExitedBeforeReady;
+pub use self::secrets::ReloadReport;
 pub use self::server::notices::NoticeLog;
 use super::lock::{self, LockKind};
 use super::start::location::check_registered;
@@ -448,6 +450,17 @@ impl SandboxProcess {
                 true
             }
         }
+    }
+
+    /// Give the current host values of the injected secrets to the
+    /// sandbox (see [`secrets::reload_secrets`]).
+    /// Args:
+    ///  - `vault`: Vault for `${NAME}` substitution
+    ///
+    /// Returns:
+    ///   What changed, or error. On error, no value changes.
+    pub async fn reload_secrets(&self, vault: &crate::vault::Vault) -> anyhow::Result<ReloadReport> {
+        secrets::reload_secrets(&self.session.service, vault).await
     }
 
     /// Run the port forwards `forwards` until `stop` completes or the

@@ -189,7 +189,7 @@ async fn main() {
                         cli::error!("{}", messages::app::DASH_ARGS_ONLY_WITH_START);
                         std::process::exit(2);
                     }
-                    Ok(cli::cmd_secret::main(args, &context))
+                    Ok(cli::cmd_secret::main(args, &context).await)
                 }
                 Command::Sandboxes(args) => {
                     if !extra_args.is_empty() {

@@ -10,4 +10,5 @@ mod test_notice_log;
 mod test_run_attached;
 mod test_run_exec;
 mod test_sandbox_process_init;
+mod test_secret_reload;
 mod test_stop;

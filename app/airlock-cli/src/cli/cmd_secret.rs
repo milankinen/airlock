@@ -1,11 +1,14 @@
 //! The `airlock secrets` command.
 //!
-//! Lists, adds and removes user secrets in the configured vault.
+//! Lists, adds and removes user secrets in the configured vault. Also
+//! gives new secret values to the running sandbox of the project: the
+//! network then injects the new values with no restart.
 
 use anyhow::{Context as _, bail};
 use clap::{Args, Subcommand};
 
 use crate::context::Context;
+use crate::sandbox::{self, FindOpts};
 use crate::vault::{Vault, VaultStorageType, ui, validate_secret_name};
 use crate::{cli, messages};
 
@@ -42,18 +45,34 @@ enum SecretCmd {
         /// Secret name
         name: String,
     },
+    /// Give the current values of the injected secrets to the running sandbox of the project
+    Reload {
+        /// In a git worktree, also look for the sandbox of the main repository
+        #[arg(long)]
+        follow_git_worktree: bool,
+    },
 }
 
 /// Entry point for `airlock secrets`.
 /// Returns:
 ///   Process exit code: 0 on success or abort, 1 on error.
-pub fn main(args: SecretArgs, context: &Context) -> i32 {
+pub async fn main(args: SecretArgs, context: &Context) -> i32 {
     let vault = &context.vault;
-    if vault.storage_type() == VaultStorageType::Disabled {
-        cli::error!("{}", ui::disabled_message());
-        return 1;
-    }
-    match run(args, vault) {
+    let result = match args.cmd {
+        // A template can read host variables. Thus `reload` works also with
+        // no vault.
+        SecretCmd::Reload {
+            follow_git_worktree,
+        } => reload(context, follow_git_worktree).await,
+        cmd => {
+            if vault.storage_type() == VaultStorageType::Disabled {
+                cli::error!("{}", ui::disabled_message());
+                return 1;
+            }
+            run(cmd, vault)
+        }
+    };
+    match result {
         Ok(()) => 0,
         Err(e) if e.is::<ui::Aborted>() => {
             cli::error!("{}", messages::cli::ABORTED);
@@ -66,11 +85,12 @@ pub fn main(args: SecretArgs, context: &Context) -> i32 {
     }
 }
 
-fn run(args: SecretArgs, vault: &Vault) -> anyhow::Result<()> {
-    match args.cmd {
+fn run(cmd: SecretCmd, vault: &Vault) -> anyhow::Result<()> {
+    match cmd {
         SecretCmd::List => list(vault),
         SecretCmd::Add { name, stdin, yes } => add(vault, &name, stdin, yes),
         SecretCmd::Remove { name } => remove(vault, &name),
+        SecretCmd::Reload { .. } => unreachable!("reload runs in main"),
     }
 }
 
@@ -138,6 +158,36 @@ fn remove(vault: &Vault, name: &str) -> anyhow::Result<()> {
         cli::log!("{} {}", cli::check(), messages::cli::secret_removed(name));
     } else {
         cli::log!("{}", messages::cli::no_secret_named(name));
+    }
+    Ok(())
+}
+
+/// Give the current values of the injected secrets to the running sandbox
+/// that serves the working directory, and print what changed.
+async fn reload(context: &Context, follow_git_worktree: bool) -> anyhow::Result<()> {
+    let opts = FindOpts {
+        parents: true,
+        follow_git_worktree,
+    };
+    let Some(sandbox) = sandbox::find(context, &context.work, opts).await? else {
+        bail!(messages::cli::no_running_sandbox(&context.work));
+    };
+    let process = sandbox.connect(context).await?;
+    let report = process.reload_secrets(&context.vault).await?;
+    if report.changed.is_empty() && report.unchanged.is_empty() && report.undefined.is_empty() {
+        cli::log!("{}", messages::cli::NO_INJECTED_SECRETS);
+        return Ok(());
+    }
+    if !report.changed.is_empty() {
+        let text = messages::cli::secrets_reloaded(&report.changed);
+        cli::log!("{} {text}", cli::check());
+    }
+    if !report.unchanged.is_empty() {
+        cli::log!("{}", messages::cli::secrets_unchanged(&report.unchanged));
+    }
+    if !report.undefined.is_empty() {
+        let text = messages::cli::secrets_undefined(&report.undefined);
+        cli::log!("{} {text}", cli::yellow("!"));
     }
     Ok(())
 }

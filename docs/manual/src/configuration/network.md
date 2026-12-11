@@ -160,6 +160,9 @@ as it would on the host. airlock inserts the real token at the host boundary.
 - airlock unmasks request headers before [middleware](#middleware) runs
   and masks the response after it, so scripts see real values. The
   monitor shows surrogates.
+- To change a real value while the sandbox runs, for example after a
+  token renewal, use `airlock secrets reload` (see
+  [Update a secret of a running sandbox](../secrets.md#update-a-secret-of-a-running-sandbox)).
 
 ## Temporary network grants
 

@@ -39,7 +39,7 @@ use tracing::{debug, info, warn};
 use super::host::Host;
 use super::rule_file::{self, ApprovedRules, RuleWrite};
 use super::rules::{OnDemandRule, parse_pattern};
-use super::target::{InjectedSecret, NetworkTarget, ip_ranges, is_public_ip};
+use super::target::{NetworkTarget, SecretSlot, ip_ranges, is_public_ip};
 use super::{Network, add_secrets};
 use crate::approval::{
     Approval, Approver, Decision, GrantPrompt, PromptCommand, PromptRequest, Running,
@@ -478,7 +478,7 @@ impl GrantAccess {
     }
 
     /// Add the secrets that the rule injects for `host:port` to `out`.
-    pub(crate) fn add_secrets(&self, host: &Host, port: u16, out: &mut Vec<InjectedSecret>) {
+    pub(crate) fn add_secrets(&self, host: &Host, port: u16, out: &mut Vec<SecretSlot>) {
         if let GrantAccess::Rule(rule) = self {
             add_secrets(&rule.inject, host, port, out);
         }

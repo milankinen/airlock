@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use airlock_common::cli_capnp::cli_service;
+use airlock_common::network_capnp::network_proxy;
 use airlock_common::supervisor_capnp::{listen_handle, local_connector, process, supervisor};
 use airlock_monitor::NetworkEvent;
 use bytes::Bytes;
@@ -16,16 +17,16 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
 
-use super::network::network_from_toml;
+use super::network::{network_from_toml, network_with_vault, start_rpc};
 use super::oci::verified_dir;
 use super::sandboxes::{data_dir_sandbox, stopped_sandbox_dir};
 use super::{TempDir, eventually, eventually_async, resolve_project_toml, temp_dir, test_context};
 use crate::approval::MonitorSlot;
 use crate::config::config_values::PortMapping;
 use crate::context::Context;
-use crate::network::NetworkControl;
 use crate::network::io::{ChannelSink, RelayError, RpcTransport, rpc_pipe};
 use crate::network::reverse_forward::relay_stream;
+use crate::network::{Network, NetworkControl};
 use crate::rpc::Supervisor;
 use crate::sandbox::lock::{self, HeldLock, LockKind};
 use crate::sandbox::process::client::{
@@ -37,7 +38,9 @@ use crate::sandbox::process::launch::SandboxProcessChild;
 use crate::sandbox::process::server::connections::{ConnectionTracker, Hold};
 use crate::sandbox::process::server::monitor::MonitorFeed;
 use crate::sandbox::process::server::notices::NoticeLog;
-use crate::sandbox::process::server::{self as cli_server, ExecDefaults, ForwardRules};
+use crate::sandbox::process::server::{
+    self as cli_server, ExecDefaults, ForwardRules, SecretUpdates,
+};
 use crate::sandbox::{ForwardMode, ForwardReport, Sandbox};
 use crate::util::verified_path::VerifiedPath;
 use crate::vault::{Vault, VaultStorageType};
@@ -474,6 +477,21 @@ impl CliSandbox {
         Self::start_with_first(sock, toml, public_only, guest, None).await
     }
 
+    /// Serve the CLI socket for a sandbox with the config `toml` (see
+    /// [`Self::start`]). Its `[env]` values resolve with `vault`. The
+    /// network of the sandbox also serves a guest.
+    /// Returns:
+    ///   The server, and the network proxy of the guest.
+    pub async fn start_with_vault(toml: &str, vault: Vault) -> (Self, network_proxy::Client) {
+        let dir = temp_dir();
+        let sock = verified_dir(dir.path()).join("cli.sock").unwrap();
+        let network = network_with_vault(toml, dir.path(), vault).unwrap().network;
+        let mut sandbox = Self::serve(sock, toml, &network, LoopbackGuest::client(), None).await;
+        sandbox.temp = Some(dir);
+        sandbox.keeper = sandbox.tracker.open();
+        (sandbox, start_rpc(network))
+    }
+
     /// Serve the CLI socket `sock` (see [`Self::start_at`]). The server
     /// also serves `first` as its first client connection, as the sandbox
     /// process does for its parent.
@@ -484,13 +502,29 @@ impl CliSandbox {
         guest: supervisor::Client,
         first: Option<std::os::unix::net::UnixStream>,
     ) -> Self {
-        let config = resolve_project_toml(toml).unwrap().values;
         let mut network = network_from_toml(toml).unwrap().network;
         if public_only {
             network = network.public_only();
         }
+        Self::serve(sock, toml, &network, guest, first).await
+    }
+
+    /// Serve the CLI socket `sock` for `network`, the network of the
+    /// config `toml` (see [`Self::start_with_first`]).
+    async fn serve(
+        sock: VerifiedPath,
+        toml: &str,
+        network: &Network,
+        guest: supervisor::Client,
+        first: Option<std::os::unix::net::UnixStream>,
+    ) -> Self {
+        let config = resolve_project_toml(toml).unwrap().values;
         let events = network.events.clone();
         let handle = network.handle();
+        let secrets = SecretUpdates {
+            live: handle.secrets(),
+            env: config.env.clone(),
+        };
         let network = handle.control();
         let rules = ForwardRules::new(&config.network, network.clone());
         let tracker = ConnectionTracker::new();
@@ -519,6 +553,7 @@ impl CliSandbox {
                 project_path: PROJECT_PATH.to_string(),
                 approvals: approvals.clone(),
             },
+            secrets,
             first,
         ));
         eventually_async("cli socket", async || {

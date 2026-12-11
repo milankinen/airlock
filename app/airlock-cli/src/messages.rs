@@ -382,8 +382,33 @@ pub mod cli {
         format!("Removed secret {name}")
     }
 
-    /// Error of `network forward` when no running sandbox serves a
-    /// directory.
+    /// Status of `secrets reload` for the secrets whose value changed in
+    /// the running sandbox.
+    pub fn secrets_reloaded(names: &[String]) -> String {
+        format!("Updated in the running sandbox: {}", names.join(", "))
+    }
+
+    /// Status of `secrets reload` for the secrets that have the same value
+    /// as before.
+    pub fn secrets_unchanged(names: &[String]) -> String {
+        format!("No change: {}", names.join(", "))
+    }
+
+    /// Warning of `secrets reload` for optional secrets whose value is not
+    /// defined now. The sandbox keeps the old value.
+    pub fn secrets_undefined(names: &[String]) -> String {
+        format!(
+            "Not defined on the host, the sandbox keeps the old value: {}",
+            names.join(", ")
+        )
+    }
+
+    /// Status of `secrets reload` when the network of the running sandbox
+    /// injects no secret.
+    pub const NO_INJECTED_SECRETS: &str = "The running sandbox injects no secrets";
+
+    /// Error of `network forward` and `secrets reload` when no running
+    /// sandbox serves a directory.
     pub fn no_running_sandbox(dir: impl Display) -> String {
         format!("no running sandbox for {dir} or its parent directories")
     }
@@ -2778,6 +2803,14 @@ pub mod project {
     /// Reason when an injected env value has bytes that an HTTP header does not allow.
     pub const ENV_INJECT_BAD_BYTES: &str =
         "injected value has bytes not allowed in an HTTP header (newline or control char)";
+
+    /// Reason when a client updates an env entry that no network rule of the
+    /// running sandbox injects.
+    pub const ENV_NOT_INJECTED: &str = "is not a secret that the running sandbox injects";
+
+    /// Reason when the value template of an env entry does not resolve on
+    /// the host. The cause follows.
+    pub const ENV_VALUE_UNRESOLVED: &str = "value does not resolve";
 }
 
 pub mod rpc {

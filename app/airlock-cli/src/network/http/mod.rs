@@ -37,7 +37,7 @@ use crate::network::http::executor::LocalExecutor;
 use crate::network::http::senders::{H1Sender, H2Sender, RequestSender};
 use crate::network::http::upgrade::Upgrade;
 use crate::network::interceptor::Next;
-use crate::network::target::{Endpoint, ResolvedTarget};
+use crate::network::target::{Endpoint, ResolvedTarget, SecretSlot};
 use crate::network::{DenyReporter, io, tcp};
 
 const MAX_DETECT_SIZE: usize = 4096;
@@ -170,7 +170,7 @@ pub async fn relay(
     let upgrade = Rc::new(Upgrade::default());
 
     let middleware = target.middleware;
-    let secrets = target.secrets;
+    let slots = target.secrets;
     let interceptor = target.interceptor;
     let service_hosts = target.service_hosts;
     // Where the guest connected, as the interceptor sees it.
@@ -182,7 +182,9 @@ pub async fn relay(
     let service = service_fn(move |mut req: Request<Incoming>| {
         let sender = sender.clone();
         let middleware = middleware.clone();
-        let secrets = secrets.clone();
+        // Read the secret values for each request. Thus a value that a
+        // client updates applies also on a connection that stays open.
+        let secrets: Vec<_> = slots.iter().map(SecretSlot::current).collect();
         let interceptor = interceptor.clone();
         let service_hosts = service_hosts.clone();
         let endpoint = endpoint.clone();

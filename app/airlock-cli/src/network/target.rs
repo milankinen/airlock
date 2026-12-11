@@ -1,18 +1,22 @@
 //! Network targets.
 //!
 //! Defines the target patterns from the config, the decision for one
-//! connection, and the host and port of an upstream. Also includes helpers
-//! that classify IP addresses, for example public or private.
+//! connection, the live values of injected secrets, and the host and port
+//! of an upstream. Also includes helpers that classify IP addresses, for
+//! example public or private.
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use ipnet::IpNet;
+use parking_lot::RwLock;
 
 use super::host::{Host, HostPattern};
 use super::http::middleware::CompiledMiddleware;
 use super::interceptor::Interceptor;
-use crate::sandbox::MaskedSecret;
+use crate::sandbox::{EnvError, MaskedSecret, check_inject_value};
 
 /// One `host[:port]` pattern, parsed at startup from the `allow` or `deny`
 /// list of a rule.
@@ -139,16 +143,16 @@ impl MiddlewareTarget {
     }
 }
 
-/// Masked secret as the proxy keeps it. The secret is shared in an `Rc`,
-/// so a copy for each connection and request clones only a pointer, not
-/// strings. Derefs to the [`MaskedSecret`].
+/// Masked secret as the proxy uses it for one request. The secret is
+/// shared in an `Arc`, so a copy for each request clones only a pointer,
+/// not strings. Derefs to the [`MaskedSecret`].
 #[derive(Clone, Debug)]
-pub struct InjectedSecret(Rc<MaskedSecret>);
+pub struct InjectedSecret(Arc<MaskedSecret>);
 
 impl InjectedSecret {
     /// Make a shared handle for `secret`.
     pub fn new(secret: MaskedSecret) -> Self {
-        Self(Rc::new(secret))
+        Self(Arc::new(secret))
     }
 }
 
@@ -157,6 +161,99 @@ impl std::ops::Deref for InjectedSecret {
 
     fn deref(&self) -> &MaskedSecret {
         &self.0
+    }
+}
+
+/// Live value of one injected secret. All rules that inject the same
+/// variable share one slot. An update of the real value applies to all
+/// requests that start after it, also on open connections. The guest keeps
+/// its surrogate.
+#[derive(Clone, Debug)]
+pub struct SecretSlot(Arc<SlotInner>);
+
+#[derive(Debug)]
+struct SlotInner {
+    name: String,
+    current: RwLock<InjectedSecret>,
+}
+
+impl SecretSlot {
+    /// Make a slot with the start value `secret`.
+    pub fn new(secret: MaskedSecret) -> Self {
+        Self(Arc::new(SlotInner {
+            name: secret.name.clone(),
+            current: RwLock::new(InjectedSecret::new(secret)),
+        }))
+    }
+
+    /// Get the variable name.
+    pub fn name(&self) -> &str {
+        &self.0.name
+    }
+
+    /// Get the current value. A request keeps this value until it ends, so
+    /// an update while it runs does not mix two values.
+    pub fn current(&self) -> InjectedSecret {
+        self.0.current.read().clone()
+    }
+
+    /// Replace the real value and keep the surrogate.
+    /// Returns:
+    ///   True if the value changed.
+    fn set_real(&self, real: &str) -> bool {
+        let mut current = self.0.current.write();
+        if current.real == real {
+            return false;
+        }
+        *current = InjectedSecret::new(MaskedSecret {
+            name: current.name.clone(),
+            real: real.to_string(),
+            surrogate: current.surrogate.clone(),
+        });
+        true
+    }
+}
+
+/// The live values of all injected secrets of a sandbox, by variable name.
+/// Clones share the same slots.
+#[derive(Clone, Debug, Default)]
+pub struct LiveSecrets(Arc<BTreeMap<String, SecretSlot>>);
+
+impl LiveSecrets {
+    /// Make the set from `slots`, one for each variable.
+    pub(crate) fn new(slots: BTreeMap<String, SecretSlot>) -> Self {
+        Self(Arc::new(slots))
+    }
+
+    /// Get the variable names, in name order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+
+    /// Replace the real values of some secrets. The surrogates do not
+    /// change. All values are checked first. On error, no value changes.
+    /// Args:
+    ///  - `values`: New real values by variable name
+    ///
+    /// Returns:
+    ///   The names whose value changed, in name order. [`EnvError`] if a
+    ///   name is not an injected secret, or if a value cannot be injected
+    ///   (see [`check_inject_value`]).
+    pub fn update(&self, values: &BTreeMap<String, String>) -> Result<Vec<String>, EnvError> {
+        for (name, real) in values {
+            if !self.0.contains_key(name) {
+                return Err(EnvError::new(
+                    name,
+                    crate::messages::project::ENV_NOT_INJECTED,
+                ));
+            }
+            check_inject_value(name, real)?;
+        }
+        Ok(values
+            .iter()
+            .filter(|(name, real)| self.0[*name].set_real(real))
+            .map(|(name, _)| name.clone())
+            .collect())
     }
 }
 
@@ -170,7 +267,7 @@ pub struct InjectTarget {
     /// Port, or `None` for all ports.
     pub port: Option<u16>,
     /// Secrets to inject.
-    pub secrets: Vec<InjectedSecret>,
+    pub secrets: Vec<SecretSlot>,
 }
 
 impl InjectTarget {
@@ -193,9 +290,9 @@ pub struct ResolvedTarget {
     pub middleware: Vec<CompiledMiddleware>,
     /// Masked secrets to replace in request headers (to the real value) and
     /// in response headers (to the masked value). They come from all
-    /// matching rules with `inject`. Empty for denied and passthrough
-    /// connections.
-    pub secrets: Vec<InjectedSecret>,
+    /// matching rules with `inject`. Each request reads their current
+    /// values. Empty for denied and passthrough connections.
+    pub secrets: Vec<SecretSlot>,
     /// Interceptor that owns the target. It handles each request on the
     /// connection around the upstream send. `None` for denied connections.
     pub interceptor: Option<Rc<dyn Interceptor>>,
