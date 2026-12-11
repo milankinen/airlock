@@ -16,6 +16,7 @@ use hyper::{HeaderMap, Request, Response, StatusCode};
 use super::context::{StoreHome, test_store};
 use crate::network::http::{BoxError, ResponseBody};
 use crate::network::interceptor::{Interceptor, Next};
+use crate::network::reverse_forward;
 use crate::network::target::{Endpoint, InjectedSecret};
 use crate::rpc::guest_network::GuestNetwork;
 use crate::sandbox::MaskedSecret;
@@ -106,18 +107,26 @@ pub fn idle_guest() -> GuestNetwork {
     GuestNetwork::new(capnp_rpc::new_client(NoSupervisor))
 }
 
-/// A free loopback port in `range`.
+/// A loopback port in `range` that a sign-in forward can bind now. Call
+/// inside a Tokio runtime.
 pub fn free_port_in(range: RangeInclusive<u16>) -> u16 {
     loop {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        if range.contains(&port) {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        // The OS gives a port that is free on IPv4 only. It can be in use
+        // on IPv6, or in use for a bind without address reuse. The forward
+        // binds both, without reuse on macOS, so check with the same bind.
+        if range.contains(&port) && reverse_forward::bind_exclusive(port, port).is_ok() {
             return port;
         }
     }
 }
 
-/// A free loopback port in the callback port range of Claude Code.
+/// A free loopback port in the callback port range of Claude Code. Call
+/// inside a Tokio runtime.
 pub fn free_claude_callback_port() -> u16 {
     free_port_in(32768..=60999)
 }
