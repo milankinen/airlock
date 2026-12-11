@@ -13,12 +13,12 @@ use crate::packs::id::toml_key;
 use crate::packs::{ConfiguredPack, Pack, PackManager, PackRef};
 
 /// Keys of an entry, for error messages.
-const ENTRY_KEYS: &str = "version, enabled, args";
+const ENTRY_KEYS: &str = "version, enabled, share, args";
 
 /// The entry of one file for one pack:
-/// `<name> = { version = "1", enabled = false, args = { … } }`. All keys
-/// are optional. The entry of a user pack (`"~name" = { … }`) or a project
-/// pack (`"./path" = { … }`) cannot set `version`.
+/// `<name> = { version = "1", enabled = false, share = "work", args = { … } }`.
+/// All keys are optional. The entry of a user pack (`"~name" = { … }`) or a
+/// project pack (`"./path" = { … }`) cannot set `version`.
 #[derive(Clone, Debug)]
 pub struct PackEntry {
     /// Pack name (the key in the `[packs]` table).
@@ -29,6 +29,9 @@ pub struct PackEntry {
     pub enabled: Option<bool>,
     /// The `version` value as a string (`1` → `"1"`), if set.
     pub version: Option<String>,
+    /// The `share` value, if set and valid (see
+    /// [`crate::packs::is_valid_share`]).
+    pub share: Option<String>,
     /// The `args` table as written. It is checked after the merge, against
     /// the final version.
     pub args: Map<String, Value>,
@@ -147,6 +150,17 @@ fn read_table(
                 None
             }
         };
+        let share = match entry.remove("share") {
+            None => None,
+            Some(Value::String(share)) if crate::packs::is_valid_share(&share) => Some(share),
+            Some(other) => {
+                problems.push(format!(
+                    "* {}",
+                    crate::messages::config::pack_share_invalid(&shown, other, origin)
+                ));
+                None
+            }
+        };
         let args = match entry.remove("args") {
             None => Map::new(),
             Some(Value::Object(args)) => args,
@@ -169,6 +183,7 @@ fn read_table(
             file: origin.to_string(),
             enabled,
             version,
+            share,
             args,
         });
     }
@@ -213,6 +228,12 @@ impl MergedEntry {
             .rev()
             .find_map(|c| c.enabled)
             .unwrap_or(true)
+    }
+
+    /// Get `share` from the highest file that sets it. `None` for the
+    /// default share.
+    pub fn share(&self) -> Option<String> {
+        self.contributors.iter().rev().find_map(|c| c.share.clone())
     }
 
     /// The entry of the highest file that sets `version`.
@@ -273,7 +294,7 @@ pub async fn configure_packs(
             continue;
         }
         match configure_entry(entry, packs, pack).await {
-            Ok(pack) => configured.push(pack),
+            Ok(pack) => configured.push(pack.with_share(entry.share())),
             Err(mut errs) => problems.append(&mut errs),
         }
     }

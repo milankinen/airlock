@@ -78,16 +78,17 @@ impl ServiceId {
 /// Sign-ins (*grants*) belong to the user, not to one sandbox. All airlock
 /// processes use the same token store. The packs keep the agents'
 /// credential files (with the surrogates) on shared mounts (see
-/// [`crate::cache::pack_mounts_dir`]). Thus sandboxes act the same as
-/// several instances of an agent on one host:
+/// [`crate::cache::pack_mounts_dir`]). Thus sandboxes with the same pack
+/// share act the same as several instances of an agent on one host:
 ///  * They read the same surrogates.
 ///  * A sign-in or refresh writes the file again for all of them.
 ///  * A sign-out deletes the grant and revokes it upstream for all of them.
 ///    (`codex login` signs out before it signs in.)
 ///
 /// A new sign-in replaces the older grant of the same account and scopes.
-/// If the mounts are per project, each project has its own credential
-/// file, but the grants are still in the one store.
+/// Sandboxes with different pack shares (or mount sources) have different
+/// credential files, thus different surrogates. A sign-out in one of them
+/// deletes only its own grant. All grants are still in the one store.
 pub trait Service {
     /// The service identity.
     fn id(&self) -> ServiceId;

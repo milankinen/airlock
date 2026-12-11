@@ -26,11 +26,13 @@ opens in the browser of the host.
 airlock keeps the real tokens on the host, encrypted with a key from the
 [secret vault](../../secrets.md). Claude Code gets only surrogate tokens.
 
-The sign-in is shared:
+The sandboxes share the sign-in:
 
 - A sign-in in one sandbox applies to all sandboxes with the `claude`
-  pack.
-- A logout in one sandbox signs out all sandboxes.
+  pack and the same [pack share](../../packs.md#pack-shares).
+- A logout in one sandbox signs out all sandboxes with the same pack
+  share.
+- To use a different account in a project, set a different pack share.
 
 ### Token or API key
 

@@ -54,8 +54,8 @@ config.network.rules["claude-tokens"] = {
     inject = tokens,
 }
 
--- All sandboxes share ~/.claude. Each sandbox has its own ~/.claude.json,
--- which the setup script creates.
+-- The sandboxes with the same pack share use the same ~/.claude. Each
+-- sandbox has its own ~/.claude.json, which the setup script creates.
 config.mounts = {
     ["claude-dir"] = {
         source = pack.directory .. "/claude",
