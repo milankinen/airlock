@@ -16,23 +16,7 @@ WAYLAND_DISPLAY = "airlock-0"
 MISE_TRUSTED_CONFIG_PATHS = "/"
 
 [network]
-grants.enabled = true
-rule_editing = "all"
-
-# Downloads of the VM asset builds (mise build:*)
-[network.rules.vm-build]
-allow = [
-    # initramfs and kernel: Alpine packages
-    "dl-cdn.alpinelinux.org",
-    # kernel: Linux sources
-    "cdn.kernel.org",
-    # virtiofsd: sources
-    "gitlab.com",
-    # cloud-hypervisor: release binary and its download redirect
-    "github.com",
-    "release-assets.githubusercontent.com",
-    "objects.githubusercontent.com",
-]
+policy = "allow-always"
 
 [disk]
 size = "20 GB"
