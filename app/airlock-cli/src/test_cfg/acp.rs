@@ -66,6 +66,8 @@ use crate::test_cfg::mcp_grant::{FakeGrant, GrantEvent, Route};
 ///    not set
 ///  - `AGENT_INPUT_LOG`: Path of a file. The agent adds each input line to
 ///    it. The test can read the input as the agent got it.
+///  - `AGENT_INPUT_END`: An input line that is the end of the input. The
+///    local launcher sets it (see [`INPUT_END`]).
 ///
 /// A request with the param `"cursor":"bad"` gets an error.
 ///
@@ -80,6 +82,7 @@ hold=${AGENT_HOLD:-test/hold}
 [ -n "$AGENT_TRAP" ] && trap 'sleep 0.2; exit "$AGENT_TRAP"' USR1
 [ -n "$AGENT_DIE" ] && (sleep "$AGENT_DIE"; kill $$) >/dev/null 2>&1 &
 while IFS= read -r line; do
+  [ -n "$AGENT_INPUT_END" ] && [ "$line" = "$AGENT_INPUT_END" ] && break
   [ -n "$AGENT_INPUT_LOG" ] && printf '%s\n' "$line" >> "$AGENT_INPUT_LOG"
   case "$line" in
   *'"id":"airlock-acp-initialize"'*)
@@ -342,6 +345,22 @@ impl AgentProcessLauncher for LocalProcessLauncher {
     }
 }
 
+/// The line that the local launcher writes to the agent when the proxy
+/// closes the agent input. The fake agent stops at this line as at the end
+/// of its input.
+///
+/// On macOS, the standard library makes a pipe and then sets its
+/// close-on-exec flag in a second step. A process that another test thread
+/// starts between the two steps gets a copy of the pipe. Then the agent does
+/// not see the end of its input until that process stops, and the proxy
+/// kills the agent after the grace time.
+const INPUT_END: &str = "airlock-test-input-end";
+
+/// Time without agent output after the agent exit that ends the output.
+/// Chosen default: the output of an exited process is in the pipe, so a
+/// read gets it at once.
+const OUTPUT_DRAIN: Duration = Duration::from_millis(50);
+
 /// Start `argv` as a local process with the extra environment `env`.
 /// `exited` counts up when the process exits.
 fn spawn_agent(
@@ -352,6 +371,7 @@ fn spawn_agent(
     let mut child = tokio::process::Command::new(&argv[0])
         .args(&argv[1..])
         .envs(env.iter().cloned())
+        .env("AGENT_INPUT_END", INPUT_END)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -366,18 +386,22 @@ fn spawn_agent(
     tokio::task::spawn_local(async move {
         while let Some(data) = input_rx.recv().await {
             if stdin.write_all(&data).await.is_err() {
-                break;
+                return;
             }
         }
+        let _ = stdin.write_all(format!("{INPUT_END}\n").as_bytes()).await;
     });
 
     let (events_tx, events) = mpsc::channel(AGENT_EVENTS);
     tokio::task::spawn_local(async move {
         let (mut out_buf, mut err_buf) = ([0u8; 4096], [0u8; 4096]);
         let (mut out_open, mut err_open) = (true, true);
+        let mut status = None;
         // The exit event comes after all output, as from the sandbox.
         while out_open || err_open {
             tokio::select! {
+                // Read the output before the drain time ends.
+                biased;
                 n = stdout.read(&mut out_buf), if out_open => match n {
                     Ok(n) if n > 0 => {
                         let _ = events_tx.send(ProcessEvent::Stdout(out_buf[..n].to_vec())).await;
@@ -390,9 +414,17 @@ fn spawn_agent(
                     }
                     _ => err_open = false,
                 },
+                done = child.wait(), if status.is_none() => status = Some(done.unwrap()),
+                // After the exit, all output is in the pipes. A process with
+                // a copy of a pipe (see `INPUT_END`) hides the end of the
+                // output. Thus stop when no more output comes.
+                () = tokio::time::sleep(OUTPUT_DRAIN), if status.is_some() => break,
             }
         }
-        let status = child.wait().await.unwrap();
+        let status = match status {
+            Some(status) => status,
+            None => child.wait().await.unwrap(),
+        };
         exited.set(exited.get() + 1);
         let code = status
             .code()
