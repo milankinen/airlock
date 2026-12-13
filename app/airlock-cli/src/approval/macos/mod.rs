@@ -33,7 +33,7 @@ use super::text::PromptText;
 use super::{Approval, Asked, Decision, Running, RunningControl};
 use crate::data_dir::DataDir;
 use crate::messages::grants as msg;
-use crate::util::VerifiedPath;
+use crate::util::{VerifiedPath, process};
 
 /// Archive of the notifier app bundle. Empty when the build did not have
 /// the app.
@@ -172,13 +172,14 @@ fn lsregister(op: &str, app: &VerifiedPath) {
     let Ok(path) = app.to_path() else {
         return;
     };
-    let status = std::process::Command::new(LSREGISTER)
-        .arg(op)
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let status = process::status(
+        std::process::Command::new(LSREGISTER)
+            .arg(op)
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
     if !status.as_ref().is_ok_and(std::process::ExitStatus::success) {
         tracing::debug!("grants: lsregister {op} failed: {status:?}");
     }
@@ -257,16 +258,17 @@ async fn run_direct(
     let Some(input) = request(text, deadline, true)? else {
         return Ok(Direct::Reply(timeout()));
     };
-    let mut child = Command::new(exe.to_path().map_err(|e| e.to_string())?)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // The app stops at the end of its time limit, or when airlock
-        // closes its input. A kill is the last resort: then the
-        // notification stays, but a late click has no effect.
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    let mut child = process::spawn_async(
+        Command::new(exe.to_path().map_err(|e| e.to_string())?)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            // The app stops at the end of its time limit, or when airlock
+            // closes its input. A kill is the last resort: then the
+            // notification stays, but a late click has no effect.
+            .kill_on_drop(true),
+    )
+    .map_err(|e| e.to_string())?;
     // Keep the input open while the app runs. When airlock stops, the
     // input closes and the app stops too.
     let mut pipe = child.stdin.take().ok_or("no child input")?;
@@ -395,20 +397,21 @@ async fn run_open(
     // removes the notification and answers in time. When airlock stops
     // first, the notification stays until that limit, and a click on it
     // has no effect.
-    let child = Command::new(OPEN)
-        .args(["-n", "-g", "-W", "--stdin"])
-        .arg(path(&input)?)
-        .arg("--stdout")
-        .arg(path(&output)?)
-        .arg("--stderr")
-        .arg(path(&errors)?)
-        .arg(path(app)?)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    let child = process::spawn_async(
+        Command::new(OPEN)
+            .args(["-n", "-g", "-W", "--stdin"])
+            .arg(path(&input)?)
+            .arg("--stdout")
+            .arg(path(&output)?)
+            .arg("--stderr")
+            .arg(path(&errors)?)
+            .arg(path(app)?)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true),
+    )
+    .map_err(|e| e.to_string())?;
     let out = match tokio::time::timeout_at(deadline, child.wait_with_output()).await {
         Err(_) => return Ok(timeout()),
         Ok(out) => out.map_err(|e| e.to_string())?,
@@ -468,21 +471,22 @@ async fn dialog(text: &PromptText, timeout: Duration) -> Result<Decision, String
     // The runner reads options only up to the first argument that does
     // not start with `-`. The title always starts with `airlock:`, so the
     // runner never reads request text as an option.
-    let child = tokio::process::Command::new(OSASCRIPT)
-        .arg("-e")
-        .arg(SCRIPT)
-        .arg(&text.title)
-        .arg(text.details_text())
-        .arg(msg::ALLOW)
-        .arg(msg::DENY)
-        .arg(&secs)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // Late answers must have no effect: the dialog closes with the
-        // wait.
-        .kill_on_drop(true)
-        .spawn();
+    let child = process::spawn_async(
+        tokio::process::Command::new(OSASCRIPT)
+            .arg("-e")
+            .arg(SCRIPT)
+            .arg(&text.title)
+            .arg(text.details_text())
+            .arg(msg::ALLOW)
+            .arg(msg::DENY)
+            .arg(&secs)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            // Late answers must have no effect: the dialog closes with the
+            // wait.
+            .kill_on_drop(true),
+    );
     let child = child.map_err(msg::unavailable)?;
     let out = match tokio::time::timeout(timeout + GRACE, child.wait_with_output()).await {
         Err(_) => return Ok(Decision::Deny(msg::TIMEOUT.into())),

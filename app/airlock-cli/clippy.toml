@@ -1,5 +1,9 @@
 # Host file access must go through the VerifiedPath methods.
 # See "File system access" in CLAUDE.md.
+# Child process starts and socket pairs must go through util::process. On
+# macOS, a child that starts on another thread can get copies of new pipes.
+# Test code is not checked (the test-only allow in main.rs), but must use
+# util::process too.
 disallowed-methods = [
   { path = "std::fs::read", reason = "use the VerifiedPath methods" },
   { path = "std::fs::read_to_string", reason = "use the VerifiedPath methods" },
@@ -67,6 +71,14 @@ disallowed-methods = [
   { path = "std::os::unix::fs::symlink", reason = "use the VerifiedPath methods" },
   { path = "std::os::unix::fs::chown", reason = "use the VerifiedPath methods" },
   { path = "std::os::unix::fs::lchown", reason = "use the VerifiedPath methods" },
+  { path = "std::process::Command::spawn", reason = "use util::process::spawn (a spawn on another thread can leak pipes on macOS)" },
+  { path = "std::process::Command::output", reason = "use util::process::output (a spawn on another thread can leak pipes on macOS)" },
+  { path = "std::process::Command::status", reason = "use util::process::status (a spawn on another thread can leak pipes on macOS)" },
+  { path = "tokio::process::Command::spawn", reason = "use util::process::spawn_async (a spawn on another thread can leak pipes on macOS)" },
+  { path = "tokio::process::Command::output", reason = "use util::process::spawn_async and wait (a spawn on another thread can leak pipes on macOS)" },
+  { path = "tokio::process::Command::status", reason = "use util::process::spawn_async and wait (a spawn on another thread can leak pipes on macOS)" },
+  { path = "std::os::unix::net::UnixStream::pair", reason = "use util::process::socket_pair (a spawn on another thread can leak sockets on macOS)" },
+  { path = "tokio::net::UnixStream::pair", reason = "use util::process::socket_pair (a spawn on another thread can leak sockets on macOS)" },
 ]
 disallowed-types = [
   { path = "std::path::Path", reason = "use VerifiedPath for host paths, String for user text and guest paths" },

@@ -105,7 +105,7 @@ pub async fn serve_located(sandbox: &Located) -> CliSandbox {
 ///   The server, and the session of the parent on the first connection.
 pub async fn serve_located_with_parent(sandbox: &Located) -> (CliSandbox, Session) {
     let _ = sandbox.sock.remove_file();
-    let (parent, child) = crate::util::fd::socket_pair().unwrap();
+    let (parent, child) = crate::util::process::socket_pair().unwrap();
     let served = CliSandbox::start_with_first(
         sandbox.sock.clone(),
         "",

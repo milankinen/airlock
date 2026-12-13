@@ -192,8 +192,7 @@ impl LibkrunVm {
         cmd.stderr(Stdio::from(log.create_new()?));
         crate::util::process::tie_to_airlock(&mut cmd);
         debug!("libkrun: {cmd:?}");
-        let mut child = cmd
-            .spawn()
+        let mut child = crate::util::process::spawn(&mut cmd)
             .map_err(|e| anyhow::anyhow!(messages::libkrun::start_failed(e)))?;
 
         // Keep the input open. macOS has no parent death signal, so the VM

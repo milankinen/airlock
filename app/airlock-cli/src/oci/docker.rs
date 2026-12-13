@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 use super::{OciConfig, layer};
 use crate::data_dir::DataDir;
+use crate::util::process;
 use crate::util::verified_path::VerifiedPath;
 use crate::{cache, messages};
 
@@ -58,12 +59,14 @@ pub fn image_exists(engine: &str, image_ref: &str) -> Option<String> {
     // Use `docker images`, not `docker image inspect`. Docker Desktop with
     // containerd snapshotting can list images, but the inspect by tag can
     // fail.
-    let output = Command::new(engine)
-        .args(["images", image_ref, "--format", "{{.ID}}", "--no-trunc"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
+    let output = process::output(Command::new(engine).args([
+        "images",
+        image_ref,
+        "--format",
+        "{{.ID}}",
+        "--no-trunc",
+    ]))
+    .ok()?;
 
     if !output.status.success() {
         return None;
@@ -80,18 +83,14 @@ pub fn image_exists(engine: &str, image_ref: &str) -> Option<String> {
 
 /// Return the architecture of a local image (e.g. `amd64`, `arm64`).
 pub fn image_arch(engine: &str, image_id: &str) -> Option<String> {
-    let output = Command::new(engine)
-        .args([
-            "image",
-            "inspect",
-            "--format",
-            "{{.Architecture}}",
-            image_id,
-        ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
+    let output = process::output(Command::new(engine).args([
+        "image",
+        "inspect",
+        "--format",
+        "{{.Architecture}}",
+        image_id,
+    ]))
+    .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -107,18 +106,13 @@ pub fn image_arch(engine: &str, image_id: &str) -> Option<String> {
 /// registry. A locally built image has no registry identity, so Docker alone
 /// can never satisfy a pin for it.
 pub fn repo_digests(engine: &str, image_id: &str) -> Vec<String> {
-    let Ok(output) = Command::new(engine)
-        .args([
-            "image",
-            "inspect",
-            "--format",
-            "{{range .RepoDigests}}{{println .}}{{end}}",
-            image_id,
-        ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .output()
-    else {
+    let Ok(output) = process::output(Command::new(engine).args([
+        "image",
+        "inspect",
+        "--format",
+        "{{range .RepoDigests}}{{println .}}{{end}}",
+        image_id,
+    ])) else {
         return Vec::new();
     };
     if !output.status.success() {
@@ -166,11 +160,12 @@ pub async fn save_layer_tarballs(
 ) -> anyhow::Result<DockerSave> {
     let data_dir = data_dir.clone();
 
-    let mut child = Command::new(engine)
-        .args(["image", "save", image_ref])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
+    let mut child = process::spawn(
+        Command::new(engine)
+            .args(["image", "save", image_ref])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    )?;
     let stdout = child.stdout.take().expect("piped stdout");
     let mut guard = DockerSaveGuard(Some(child));
 

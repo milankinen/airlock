@@ -368,15 +368,16 @@ fn spawn_agent(
     env: &[(String, String)],
     exited: Rc<Cell<usize>>,
 ) -> anyhow::Result<AgentProcess> {
-    let mut child = tokio::process::Command::new(&argv[0])
-        .args(&argv[1..])
-        .envs(env.iter().cloned())
-        .env("AGENT_INPUT_END", INPUT_END)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
+    let mut child = crate::util::process::spawn_async(
+        tokio::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .envs(env.iter().cloned())
+            .env("AGENT_INPUT_END", INPUT_END)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true),
+    )?;
     let pid = child.id().expect("running child") as i32;
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = child.stdout.take().unwrap();

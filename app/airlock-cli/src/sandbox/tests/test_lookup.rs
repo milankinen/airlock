@@ -60,12 +60,13 @@ fn context() -> (TempDir, Context) {
 
 /// Run `git` with `args` in `dir` and panic if it fails.
 fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .current_dir(dir)
-        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(args)
-        .status()
-        .unwrap();
+    let status = crate::util::process::status(
+        Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args),
+    )
+    .unwrap();
     assert!(status.success(), "git {args:?}");
 }
 

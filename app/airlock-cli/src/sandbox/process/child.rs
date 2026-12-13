@@ -696,7 +696,7 @@ mod tests {
     #[test]
     fn parent_close_before_detach_stops_init() {
         block_on_local(async {
-            let (parent, child) = util::fd::socket_pair().unwrap();
+            let (parent, child) = util::process::socket_pair().unwrap();
             child.set_nonblocking(true).unwrap();
             parent.set_nonblocking(true).unwrap();
             let watch = child.try_clone().unwrap();
@@ -739,7 +739,7 @@ mod tests {
     ///   3. Check that the stop callback ran during the block
     #[test]
     fn parent_stop_is_seen_while_main_thread_blocks() {
-        let (parent, child) = util::fd::socket_pair().unwrap();
+        let (parent, child) = util::process::socket_pair().unwrap();
         child.set_nonblocking(true).unwrap();
         let gone = Arc::new(AtomicBool::new(false));
         let (detach_tx, _detach) = oneshot::channel();

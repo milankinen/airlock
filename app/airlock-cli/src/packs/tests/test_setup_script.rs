@@ -42,10 +42,9 @@ fn builtin_setup_scripts_pass_sh_syntax_check_and_only_mise_pack_uses_mise() {
     let setups = builtin_setups();
     assert!(!setups.is_empty());
     for (name, setup) in setups {
-        let out = Command::new(sh())
-            .args(["-n", "-c", &script(&setup)])
-            .output()
-            .unwrap();
+        let out =
+            crate::util::process::output(Command::new(sh()).args(["-n", "-c", &script(&setup)]))
+                .unwrap();
         assert!(
             out.status.success(),
             "{name}: {}",

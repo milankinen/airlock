@@ -1,21 +1,13 @@
 //! Open descriptors that go from a parent process to its child.
 //!
-//! Makes connected sockets for a parent and its child, lets a child process
-//! keep given descriptors, and lets the child take over an inherited
-//! socket. The child processes of the child do not get the descriptors.
+//! Lets a child process keep given descriptors, and lets the child take
+//! over an inherited socket. The child processes of the child do not get
+//! the descriptors.
 //! Also lets a process leave its terminal.
 
 use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
-
-/// Make a connected pair of Unix stream sockets. Both ends close on exec
-/// until [`inherit_fds`] keeps one of them for a child.
-/// Returns:
-///   The end of the parent and the end of the child.
-pub(crate) fn socket_pair() -> std::io::Result<(UnixStream, UnixStream)> {
-    UnixStream::pair()
-}
 
 /// Let the child process of `cmd` keep the open descriptors `fds` with the
 /// same numbers. Only the child keeps them: this process does not change

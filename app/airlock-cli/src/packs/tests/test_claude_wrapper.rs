@@ -49,24 +49,23 @@ fn wrapper_runs_newest_version_and_sets_wayland_display_only_with_copy() {
     }
 
     let run = || {
-        let out = Command::new(sh())
-            .arg(&wrapper)
-            .args(["-p", "a b"])
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", dir.path())
-            .env("WAYLAND_DISPLAY", "airlock-0")
-            .output()
-            .unwrap();
+        let out = crate::util::process::output(
+            Command::new(sh())
+                .arg(&wrapper)
+                .args(["-p", "a b"])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", dir.path())
+                .env("WAYLAND_DISPLAY", "airlock-0"),
+        )
+        .unwrap();
         assert!(out.status.success(), "{out:?}");
         String::from_utf8(out.stdout).unwrap()
     };
 
     assert_eq!(run(), "2.1.10 unset -p a b\n");
     assert!(
-        Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
+        crate::util::process::status(Command::new("mkfifo").arg(&fifo))
             .unwrap()
             .success()
     );

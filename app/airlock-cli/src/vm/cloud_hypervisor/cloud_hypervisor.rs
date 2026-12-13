@@ -219,7 +219,7 @@ impl CloudHypervisorVm {
 
             let mut cmd = virtiofsd_command(binaries, share, &sock_path, &vfs_dir)?;
             debug!("virtiofsd: {:?}", cmd);
-            let mut child = cmd.spawn().map_err(|e| {
+            let mut child = crate::util::process::spawn(&mut cmd).map_err(|e| {
                 anyhow::anyhow!(messages::vm::virtiofsd_start_failed(&share.tag, e))
             })?;
             spawn_stderr_drain(&share.tag, &mut child);
@@ -285,8 +285,7 @@ impl CloudHypervisorVm {
         crate::util::process::tie_to_airlock(&mut cmd);
 
         debug!("cloud-hypervisor: {:?}", cmd);
-        let mut ch_child = cmd
-            .spawn()
+        let mut ch_child = crate::util::process::spawn(&mut cmd)
             .map_err(|e| anyhow::anyhow!(messages::vm::cloud_hypervisor_start_failed(e)))?;
         if let Some(out) = ch_child.stdout.take() {
             spawn_limited_log("serial", out, serial_log);
@@ -848,7 +847,7 @@ mod tests {
         let mut cmd = Command::new("sleep");
         cmd.arg("10");
         crate::util::process::tie_to_airlock(&mut cmd);
-        let mut child = cmd.spawn().unwrap();
+        let mut child = crate::util::process::spawn(&mut cmd).unwrap();
         let pid = libc::pid_t::try_from(child.id()).unwrap();
         let pgid = unsafe { libc::getpgid(pid) };
         child.kill().unwrap();

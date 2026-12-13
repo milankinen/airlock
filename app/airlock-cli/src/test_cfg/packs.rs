@@ -199,11 +199,8 @@ impl HostShell {
     /// Run `script` with `sh -c` and the added env `env`.
     pub fn run(&self, script: &str, env: &[(&str, &str)]) -> ShellRun {
         let argv = ["sh".to_string(), "-c".to_string(), script.to_string()];
-        let out = self
-            .command(&argv)
-            .envs(env.iter().copied())
-            .output()
-            .unwrap();
+        let out =
+            crate::util::process::output(self.command(&argv).envs(env.iter().copied())).unwrap();
         ShellRun {
             code: out.status.code(),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -304,12 +301,12 @@ impl Exec for HostExec {
         if let Some(stop) = stop {
             return stop;
         }
-        let out = self
-            .shell
-            .command(&compose::argv(installer))
-            .envs(installer.env.iter().map(|(k, v)| (k, v)))
-            .output()
-            .unwrap();
+        let out = crate::util::process::output(
+            self.shell
+                .command(&compose::argv(installer))
+                .envs(installer.env.iter().map(|(k, v)| (k, v))),
+        )
+        .unwrap();
         for line in out.stdout.split_inclusive(|b| *b == b'\n') {
             progress.stdout(line);
             self.messages.push(progress.message());

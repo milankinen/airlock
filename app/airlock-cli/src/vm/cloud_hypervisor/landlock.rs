@@ -262,7 +262,7 @@ mod tests {
             .arg(&allowed)
             .arg(&secret);
         rules.apply_on_exec(&mut cmd);
-        let status = cmd.status().unwrap();
+        let status = crate::util::process::status(&mut cmd).unwrap();
 
         assert!(status.success(), "{status}");
         // The copy shows that the shell could run and read the allowed files.

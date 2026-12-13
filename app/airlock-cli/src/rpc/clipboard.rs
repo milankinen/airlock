@@ -10,6 +10,7 @@ use std::rc::Rc;
 use airlock_common::supervisor_capnp::*;
 
 use crate::config::config_values::Clipboard;
+use crate::util::process;
 
 /// A pair of host programs that write and read the system clipboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,12 +74,13 @@ impl HostTool {
     /// Write `data` to the host clipboard. Blocks, so call it on a blocking
     /// pool.
     fn write(&self, data: &[u8]) -> anyhow::Result<()> {
-        let mut child = Command::new(self.write[0])
-            .args(&self.write[1..])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
+        let mut child = process::spawn(
+            Command::new(self.write[0])
+                .args(&self.write[1..])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )?;
         // Drop stdin (and close the pipe) in this scope, before `wait`.
         // Otherwise `wait` deadlocks with a tool that waits for EOF.
         {
@@ -100,12 +102,7 @@ impl HostTool {
         // exits non-zero when the clipboard is empty. Guest programs usually
         // use a `||` fallback chain, which handles an empty value better
         // than an error.
-        match Command::new(self.read[0])
-            .args(&self.read[1..])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-        {
+        match process::output(Command::new(self.read[0]).args(&self.read[1..])) {
             Ok(out) if out.status.success() => out.stdout,
             Ok(out) => {
                 tracing::debug!(

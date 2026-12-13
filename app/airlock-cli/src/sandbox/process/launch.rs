@@ -157,8 +157,8 @@ pub(crate) async fn spawn_program<T>(
         return Err(Interrupted.into());
     }
     let mut signals = InitSignals::new()?;
-    let (parent_end, child_end) = util::fd::socket_pair()?;
-    let (parent_rpc, child_rpc) = util::fd::socket_pair()?;
+    let (parent_end, child_end) = util::process::socket_pair()?;
+    let (parent_rpc, child_rpc) = util::process::socket_pair()?;
     let init_fd = child_end.as_raw_fd();
     let init = Init {
         sandbox_id: request.sandbox_id.clone(),
@@ -181,8 +181,7 @@ pub(crate) async fn spawn_program<T>(
         &mut cmd,
         vec![init_fd, init.rpc_fd, init.run_lock_fd, init.startup_lock_fd],
     );
-    let mut child = cmd
-        .spawn()
+    let mut child = util::process::spawn_async(&mut cmd)
         .map_err(|e| anyhow::anyhow!(messages::sandbox_process::spawn_failed(e)))?;
     // The sandbox process holds the locks on the same open files, and has
     // its own copies of the sockets. Thus the close of these copies does

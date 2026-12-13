@@ -181,7 +181,7 @@ pub(super) fn start(
         // the drop of the child still kills it.
         .kill_on_drop(true);
     tie_to_airlock(cmd.as_std_mut());
-    let mut child = cmd.spawn().map_err(|e| {
+    let mut child = crate::util::process::spawn_async(&mut cmd).map_err(|e| {
         capnp::Error::failed(messages::mcp::start_failed(&spec.name, program.command, e))
     })?;
     // A child that is not reaped yet always has an ID.

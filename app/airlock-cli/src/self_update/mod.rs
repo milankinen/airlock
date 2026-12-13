@@ -266,7 +266,7 @@ fn replace_binary(target: &VerifiedPath, binary: &[u8], version: &Version) -> an
 fn run_version(binary: &VerifiedPath) -> std::io::Result<std::process::Output> {
     let mut tries = 0;
     loop {
-        match Command::new(binary.to_path()?).arg("-V").output() {
+        match crate::util::process::output(Command::new(binary.to_path()?).arg("-V")) {
             Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && tries < 20 => {
                 tries += 1;
                 std::thread::sleep(std::time::Duration::from_millis(50));

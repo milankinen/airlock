@@ -107,15 +107,16 @@ pub(super) async fn ask(text: &PromptText, timeout: Duration) -> Result<Decision
 ///  - `input`: Request as JSON
 ///  - `timeout`: Time limit of the request
 async fn run(input: Vec<u8>, timeout: Duration) -> Result<Answer, String> {
-    let mut child = tokio::process::Command::new(SELF_EXE)
-        .arg(msg::DIALOG_ARG)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // The window closes with the wait, so a late answer has no effect.
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    let mut child = crate::util::process::spawn_async(
+        tokio::process::Command::new(SELF_EXE)
+            .arg(msg::DIALOG_ARG)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            // The window closes with the wait, so a late answer has no effect.
+            .kill_on_drop(true),
+    )
+    .map_err(|e| e.to_string())?;
     let mut stdin = child.stdin.take().ok_or("no input of the dialog process")?;
     let wait = async {
         // The process can end before it reads the request. The exit status

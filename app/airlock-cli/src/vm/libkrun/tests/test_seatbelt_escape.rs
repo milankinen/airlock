@@ -41,11 +41,12 @@ fn vm_process_sandbox_denies_escapes_from_shares_and_sockets() {
 
     let module = module_path!().split_once("::").unwrap().1;
     let name = format!("{module}::vm_process_sandbox_denies_escapes_from_shares_and_sockets");
-    let out = Command::new(std::env::current_exe().unwrap())
-        .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
-        .env(CHILD_ENV, root)
-        .output()
-        .unwrap();
+    let out = crate::util::process::output(
+        Command::new(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+            .env(CHILD_ENV, root),
+    )
+    .unwrap();
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),

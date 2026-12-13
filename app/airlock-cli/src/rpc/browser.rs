@@ -117,13 +117,14 @@ fn detect_opener() -> Option<&'static str> {
 /// thread that reaps it. No shell: the URL is the only argument.
 fn spawn_opener(program: &str, url: &str) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
-    let mut child = Command::new(program)
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()?;
+    let mut child = crate::util::process::spawn(
+        Command::new(program)
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0),
+    )?;
     std::thread::spawn(move || {
         let _ = child.wait();
     });

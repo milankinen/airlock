@@ -1,0 +1,9 @@
+# This crate links into the airlock-cli test binary. A child process start
+# here does not hold the airlock-cli start lock, so on macOS a start on
+# another test thread can leak pipes into the child. Do not start child
+# processes here.
+disallowed-methods = [
+  { path = "std::process::Command::spawn", reason = "start child processes in airlock-cli through util::process" },
+  { path = "std::process::Command::output", reason = "start child processes in airlock-cli through util::process" },
+  { path = "std::process::Command::status", reason = "start child processes in airlock-cli through util::process" },
+]
