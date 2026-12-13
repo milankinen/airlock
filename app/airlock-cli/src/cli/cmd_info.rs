@@ -299,10 +299,7 @@ async fn resolve_config(
 /// of packs that no longer install.
 fn print_packs(project: &sandbox::Project, packs: &[ConfiguredPack]) {
     let state = read_install_state(project);
-    let removed = state
-        .as_ref()
-        .map(|s| removed_packs(packs, s))
-        .unwrap_or_default();
+    let removed = state.as_ref().map_or_default(|s| removed_packs(packs, s));
     if packs.is_empty() && removed.is_empty() {
         return;
     }

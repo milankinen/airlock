@@ -96,7 +96,7 @@ fn command_sections(cmd: &clap::Command) -> String {
         .max()
         .unwrap_or(0);
     let line = |c: &clap::Command| {
-        let about = c.get_about().map(ToString::to_string).unwrap_or_default();
+        let about = c.get_about().map_or_default(ToString::to_string);
         let name = console::style(format!("{:width$}", c.get_name())).bold();
         format!("  {name}  {about}\n")
     };

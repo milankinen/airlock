@@ -109,8 +109,7 @@ impl TemplateConfig {
                 let args = entry
                     .get("args")
                     .and_then(|a| a.as_object())
-                    .map(|a| a.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-                    .unwrap_or_default();
+                    .map_or_default(|a| a.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
                 packs.push(TemplatePack {
                     name: name.clone(),
                     version,

@@ -59,10 +59,10 @@ fn admin_mcp_client_finds_execute_and_rule_tools() {
             .unwrap()
             .iter()
             .map(|t| {
-                let mut required: Vec<String> = t["inputSchema"]["required"]
-                    .as_array()
-                    .map(|r| r.iter().map(|v| v.as_str().unwrap().to_string()).collect())
-                    .unwrap_or_default();
+                let mut required: Vec<String> =
+                    t["inputSchema"]["required"].as_array().map_or_default(|r| {
+                        r.iter().map(|v| v.as_str().unwrap().to_string()).collect()
+                    });
                 required.sort_unstable();
                 (t["name"].as_str().unwrap().to_string(), required)
             })

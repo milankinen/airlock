@@ -481,10 +481,7 @@ impl PromptText {
                 // The full table: all keys of the rule, then the other keys
                 // of the table in the file.
                 let other = other_lines(other);
-                let old = old
-                    .as_ref()
-                    .map(|o| rule_toml(name, o) + &other)
-                    .unwrap_or_default();
+                let old = old.as_ref().map_or_default(|o| rule_toml(name, o) + &other);
                 let new = rule_toml(name, rule) + &other;
                 details.push(DetailItem::diff(msg::LABEL_CHANGES, diff_lines(&old, &new)));
                 (

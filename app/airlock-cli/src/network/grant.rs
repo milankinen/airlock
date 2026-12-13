@@ -122,9 +122,8 @@ pub(crate) fn deny_loopback_on_this_thread() {
 /// upstream servers.
 pub(crate) fn grant_needs_public_only() -> bool {
     #[cfg(test)]
-    if LOOPBACK_OK.get() {
-        return false;
-    }
+    return !LOOPBACK_OK.get();
+    #[cfg(not(test))]
     true
 }
 

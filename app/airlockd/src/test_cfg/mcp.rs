@@ -276,7 +276,7 @@ async fn send_request(
     headers: &[&str],
     body: Option<&Value>,
 ) -> TcpStream {
-    let body = body.map(Value::to_string).unwrap_or_default();
+    let body = body.map_or_default(Value::to_string);
     let mut request = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
     for h in headers {
         let _ = write!(request, "{h}\r\n");

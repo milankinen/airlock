@@ -182,5 +182,11 @@ must_use_candidate = "allow"
 return_self_not_must_use = "allow"
 too_many_lines = "allow"
 unreadable_literal = "allow"
+# `assert!(x.is_empty())` is clear. The `assert_eq!` form needs a typed
+# empty value.
+assert_is_empty = "allow"
+# The capnp and MCP server traits have async methods. Many impls do not
+# await anything.
+unused_async_trait_impl = "allow"
 wildcard_imports = "allow"
 similar_names = "allow"

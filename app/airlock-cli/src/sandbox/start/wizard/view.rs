@@ -265,7 +265,7 @@ fn row_line(form: &Form, row: Row, focused: bool, styles: &Styles) -> Line {
                 form.templates()[t].name.as_str()
             });
             line.push(name, label);
-            let missing = t.map(|t| form.missing_packs(t)).unwrap_or_default();
+            let missing = t.map_or_default(|t| form.missing_packs(t));
             if !missing.is_empty() {
                 // The user can edit the template config, thus the ids can
                 // have any text.

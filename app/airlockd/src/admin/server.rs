@@ -158,6 +158,5 @@ fn request_host(req: &Request) -> String {
                 .authority()
                 .map(axum::http::uri::Authority::as_str)
         })
-        .map(host_name)
-        .unwrap_or_default()
+        .map_or_default(host_name)
 }

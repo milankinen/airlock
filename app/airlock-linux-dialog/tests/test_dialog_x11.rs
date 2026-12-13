@@ -173,7 +173,9 @@ impl User {
         // Xvfb with depth 24 gives 32 bit pixels in little-endian order.
         image
             .data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|p| u32::from_le_bytes([p[0], p[1], p[2], p[3]]) & 0xff_ffff)
             .collect()
     }

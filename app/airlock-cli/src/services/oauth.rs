@@ -573,8 +573,7 @@ pub fn scopes_of(answer: &Map<String, Value>) -> Vec<String> {
     answer
         .get("scope")
         .and_then(Value::as_str)
-        .map(|s| s.split_whitespace().map(String::from).collect())
-        .unwrap_or_default()
+        .map_or_default(|s| s.split_whitespace().map(String::from).collect())
 }
 
 /// Make a request path canonical for route matching.
@@ -851,9 +850,7 @@ fn relay_error(status: StatusCode, bytes: &[u8], formats: &Formats) -> Response<
             tracing::info!(
                 "token endpoint answered {}{}",
                 status.as_u16(),
-                error_code(bytes)
-                    .map(|c| format!(" ({c})"))
-                    .unwrap_or_default()
+                error_code(bytes).map_or_default(|c| format!(" ({c})"))
             );
             json_response(status, &value)
         }

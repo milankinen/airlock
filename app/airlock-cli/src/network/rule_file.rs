@@ -662,12 +662,11 @@ pub(crate) fn file_rule(
             .as_ref()
             .and_then(|f| f.get(key))
             .and_then(serde_json::Value::as_array)
-            .map(|a| {
+            .map_or_default(|a| {
                 a.iter()
                     .filter_map(|v| v.as_str().map(str::to_string))
                     .collect()
             })
-            .unwrap_or_default()
     };
     Ok((texts("allow"), texts("deny"), table))
 }

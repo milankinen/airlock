@@ -245,8 +245,7 @@ fn unchanged(last: &Value, current: &Value, moved: &[String]) -> bool {
 /// [`path_diff`]). `last` is `None` for a copy of an older airlock without
 /// host paths: then no path changed.
 fn moved_paths(last: Option<&HostPaths>, new: &HostPaths, styles: &Styles) -> Vec<String> {
-    last.map(|last| path_diff(last, new, styles))
-        .unwrap_or_default()
+    last.map_or_default(|last| path_diff(last, new, styles))
 }
 
 /// Return the host paths that `new` resolves to an other place than

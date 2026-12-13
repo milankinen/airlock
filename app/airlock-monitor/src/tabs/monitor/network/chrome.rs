@@ -304,7 +304,7 @@ fn render_label(rect: Rect, text: &str, active: bool, highlight_letter: bool, bu
         if active {
             shortcut_style = shortcut_style.add_modifier(Modifier::UNDERLINED);
         }
-        let first = text.chars().next().map(String::from).unwrap_or_default();
+        let first = text.chars().next().map_or_default(String::from);
         let rest: String = text.chars().skip(1).collect();
         Line::from(vec![
             Span::styled(" ", pad_style),

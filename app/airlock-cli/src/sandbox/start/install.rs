@@ -183,8 +183,7 @@ pub async fn install_tools(
 
     if to_install.iter().any(|t| !state.is_installed(&t.pack)) {
         let log = setup::log_path(&project.sandbox_dir)
-            .map(|log| log.to_string())
-            .unwrap_or_default();
+            .map_or_default(|log| log.to_string());
         eprint!("{}\r\n", messages::start::full_log(log));
         return Err(Exit::Code(1));
     }

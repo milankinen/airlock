@@ -58,6 +58,8 @@ const NOT_REFRESHED_SCOPE: &str = "org:create_api_key";
 
 /// Claude Code listens for the callback on an ephemeral port of the guest
 /// (Linux: 32768–60999).
+// The field takes a list of port ranges. This list has one range.
+#[allow(clippy::single_range_in_vec_init)]
 const CALLBACK_PORTS: &[std::ops::RangeInclusive<u16>] = &[32768..=60999];
 
 /// Pages that a sign-in callback can send the browser to: the authorize
@@ -189,7 +191,7 @@ impl WorkerTokens {
     fn add(&self, session: &str, token: WorkerToken) {
         let mut sessions = self.0.borrow_mut();
         let mut tokens = match sessions.iter().position(|(id, _)| id == session) {
-            Some(i) => sessions.remove(i).map(|(_, t)| t).unwrap_or_default(),
+            Some(i) => sessions.remove(i).map_or_default(|(_, t)| t),
             None => VecDeque::new(),
         };
         tokens.retain(|t| t.real != token.real);

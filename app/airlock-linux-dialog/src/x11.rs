@@ -329,8 +329,7 @@ fn dpi_scale(conn: &RustConnection, root: u32) -> f32 {
         )
         .ok()
         .and_then(|c| c.reply().ok())
-        .map(|r| String::from_utf8_lossy(&r.value).into_owned())
-        .unwrap_or_default();
+        .map_or_default(|r| String::from_utf8_lossy(&r.value).into_owned());
     parse_dpi(&resources).map_or(1.0, |dpi| (dpi / 96.0).clamp(1.0, 4.0))
 }
 

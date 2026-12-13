@@ -994,8 +994,7 @@ impl<S: AgentProcessLauncher + 'static> Session<S> {
         let mut params = first
             .as_ref()
             .and_then(|m| m.get("params"))
-            .map(Value::to_string)
-            .unwrap_or_default();
+            .map_or_default(Value::to_string);
         if let Some((cut, _)) = params.char_indices().nth(MAX_LOGGED_PARAMS) {
             params.truncate(cut);
             params.push('…');

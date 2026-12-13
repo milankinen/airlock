@@ -148,8 +148,7 @@ fn recording_stream(seen: &Rc<RefCell<Vec<(String, String)>>>, chunks: &[&str]) 
         let header = |name| {
             req.headers()
                 .get(name)
-                .map(|v| v.to_str().unwrap().to_string())
-                .unwrap_or_default()
+                .map_or_default(|v| v.to_str().unwrap().to_string())
         };
         seen.borrow_mut()
             .push((header("authorization"), header("accept-encoding")));

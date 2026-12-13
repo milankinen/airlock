@@ -232,7 +232,7 @@ pub fn template_names() -> Vec<CompletionCandidate> {
 /// Complete the ids of the sandboxes. The help of each id is its project
 /// directory.
 pub fn sandbox_ids() -> Vec<CompletionCandidate> {
-    data_dir().map(read_sandbox_ids).unwrap_or_default()
+    data_dir().map_or_default(read_sandbox_ids)
 }
 
 /// Read the ids and project directories of the sandboxes in `data`.
