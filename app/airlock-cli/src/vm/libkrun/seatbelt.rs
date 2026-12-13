@@ -178,7 +178,9 @@ fn profile(policy: &Policy) -> (String, Vec<(String, String)>) {
     );
 
     // libkrun binds one Unix socket for each vsock port. The bind needs
-    // both rules. Accept, read and write need none.
+    // both rules. After the bind, libkrun reads the metadata of the socket
+    // file to know its identity. If that read fails, libkrun closes the
+    // listener but keeps the file. Accept, read and write need no rule.
     b.rule(
         "network-bind",
         "(local unix-socket (path-literal {}))",
@@ -186,7 +188,7 @@ fn profile(policy: &Policy) -> (String, Vec<(String, String)>) {
         &policy.unix_sockets,
     );
     b.rule(
-        "file-write-create",
+        "file-write-create file-read-metadata",
         "(literal {})",
         "SOCKET_FILE",
         &policy.unix_sockets,
@@ -306,7 +308,9 @@ mod tests {
         assert!(disk.starts_with("(allow file-read* file-write* (literal"));
         let sock = rule_of("/run/k1.sock", "(local unix-socket (path-literal");
         assert!(sock.starts_with("(allow network-bind (local"));
-        assert!(text.contains("(allow file-write-create (literal (param \"SOCKET_FILE_0\")))"));
+        assert!(text.contains(
+            "(allow file-write-create file-read-metadata (literal (param \"SOCKET_FILE_0\")))"
+        ));
     }
 
     /// Test that an empty policy allows no file or network access. A rule

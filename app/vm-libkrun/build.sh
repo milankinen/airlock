@@ -7,7 +7,7 @@ set -euo pipefail
 
 # Pinned unreleased 2.0 commit: free page reporting exists only on main.
 LIBKRUN_REPO="https://github.com/containers/libkrun.git"
-LIBKRUN_COMMIT="1156ba7f7aa016b8b16b15e7fd278f65a57716a0"
+LIBKRUN_COMMIT="a6f414865107e37439a0b9119f72be43d5083c17"
 
 SRC="$1"
 OUTPUT="$2"
