@@ -17,6 +17,12 @@ mise run <task>    # Run task
 mise tasks --all   # List available tasks
 ```
 
+## Sandbox build cache
+
+In the sandbox, mise puts build output on the `/cache` disk. If
+`df -h /cache` shows low space, run `mise run cache:purge [age]`
+(default age `3d`).
+
 ## Formatting
 
 Always format code you produce. Use `mise format`

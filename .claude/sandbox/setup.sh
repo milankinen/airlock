@@ -7,7 +7,7 @@
 # Safe to run again (e.g. after a KACHE_VERSION bump).
 set -euo pipefail
 
-KACHE_VERSION="1.0.0"
+KACHE_VERSION="2.5.1"
 CACHE_DIR=/cache
 
 SUDO=
@@ -33,14 +33,14 @@ else
   $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${PACKAGES[@]}" >/dev/null
 fi
 
-# The project toolchain (rust-toolchain.toml) with clippy and its musl
-# target, plus nightly rustfmt for `mise format` / `mise lint`
-echo "Installing the Rust toolchains..."
+# The mise tools, with the project toolchain (rust-toolchain.toml). mise
+# selects the toolchain by its exact release, thus add the musl target
+# through mise. Also nightly rustfmt for `mise format` / `mise lint`.
+echo "Installing the mise tools and Rust toolchains..."
 (
   cd "$(dirname "$0")/../.."
-  rustup toolchain install
-  rustup component add clippy
-  rustup target add "${ARCH}-unknown-linux-musl"
+  mise install
+  mise x -- rustup target add "${ARCH}-unknown-linux-musl"
 )
 rustup toolchain install nightly --profile minimal --component rustfmt
 
@@ -56,8 +56,13 @@ else
   curl -fsSL -o "$TMP/$TARBALL" "$URL"
   curl -fsSL -o "$TMP/$TARBALL.sha256" "$URL.sha256"
   (cd "$TMP" && sha256sum -c "$TARBALL.sha256")
-  tar -xzf "$TMP/$TARBALL" -C "$TMP" kache
-  $SUDO install -m 0755 "$TMP/kache" /usr/local/bin/kache
+  # kache runs its compile pipelines in the kache-engine companion. Both
+  # binaries must come from the same release and sit in the same dir.
+  tar -xzf "$TMP/$TARBALL" -C "$TMP" kache kache-engine
+  $SUDO install -m 0755 "$TMP/kache" "$TMP/kache-engine" /usr/local/bin/
+  # The airlock daemon (airlock.toml) restarts the stopped daemon with the
+  # new binaries
+  kache daemon stop || true
 fi
 
 # Cargo: link with mold, compile through kache. Only the host (gnu)
@@ -77,24 +82,26 @@ rustflags = ["-C", "link-arg=-fuse-ld=mold"]
 rustflags = ["-C", "link-arg=-fuse-ld=mold"]
 EOF
 
-# kache: store in /cache, fast compression, half of the disk as budget.
-DISK_BYTES="$(df -B1 --output=size "$CACHE_DIR" | tail -n 1 | tr -d ' ')"
-MAX_SIZE="$((DISK_BYTES / 3 / 1024 / 1024))MiB"
+# kache: store in /cache, fast compression, a quarter of the disk as
+# budget. The daemon checks the targets once an hour. It removes units no
+# build used for a day and keeps two builds of each test binary. Below
+# 10 GiB free, it also removes idle targets. `mise cache:purge` frees
+# more space on request.
 KACHE_CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/kache/config.toml"
-echo "Writing $KACHE_CONFIG_FILE (max size ${MAX_SIZE})"
+echo "Writing $KACHE_CONFIG_FILE"
 mkdir -p "$(dirname "$KACHE_CONFIG_FILE")"
 cat >"$KACHE_CONFIG_FILE" <<EOF
 # Managed by .claude/sandbox/setup.sh
 [cache]
 local_store = "$CACHE_DIR/kache"
 compression_level = 1
-local_max_size = "$MAX_SIZE"
-adaptive_incremental = false
+local_max_share = 25
+auto_clean_unused_units_days = 1
+auto_clean_superseded_executables = 2
+auto_recover_min_free_bytes = "10GiB"
+auto_recover_targets = true
 EOF
 
 kache doctor || true
-
-echo "Install mise tools"
-mise install
 
 echo "Sandbox setup done"

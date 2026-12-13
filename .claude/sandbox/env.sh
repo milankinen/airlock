@@ -7,7 +7,7 @@
 # - CARGO_TARGET_DIR: one per checkout, /cache/project/main/cargo for the
 #   main checkout and /cache/project/worktree-<hash>/cargo for a worktree
 
-[[ "${IS_SANDBOX:-}" == 1 ]] || return 0
+[[ "${IS_SANDBOX:-}" == "1" ]] || return 0
 
 export AIRLOCK_DEV_CACHE_DIR=/cache/project
 

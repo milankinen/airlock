@@ -62,3 +62,6 @@ done
 
 [daemons.kache]
 command = ["kache", "daemon", "run"]
+# kache exits cleanly on each config change and upgrade. Thus restart it
+# always, with no limit.
+max_restarts = 0

@@ -106,4 +106,10 @@ run = "mise airlock -- start"
 [tasks."sandbox-setup"]
 description = "Install sandbox build tooling (mold, kache) with an open network"
 raw = true
-run = "mise airlock -- start --network=allow-always --login -- .claude/sandbox/setup.sh"
+run = "airlock start --network=allow-always --login -- .claude/sandbox/setup.sh"
+
+[tasks."cache:purge"]
+description = "Free disk space on the sandbox build cache (/cache)"
+raw = true
+usage = 'arg "[age]" default="3d" help="Remove targets that no build used for this long"'
+run = '.claude/sandbox/purge-cache.sh "${usage_age}"'
