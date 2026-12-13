@@ -30,8 +30,13 @@ impl VmmBackend for CloudHypervisor {
         Vmm::CloudHypervisor
     }
 
+    // The serial device is a PL011 UART on arm64 and a 16550 UART on x86_64.
     fn kernel_console(&self) -> &'static str {
-        "console=hvc0 console=ttyS0"
+        if cfg!(target_arch = "aarch64") {
+            "console=hvc0 console=ttyAMA0"
+        } else {
+            "console=hvc0 console=ttyS0"
+        }
     }
 
     // virtiofsd shows the host owner as is. Map it to root in the image

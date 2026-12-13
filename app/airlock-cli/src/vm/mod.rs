@@ -377,7 +377,12 @@ fn prepare_shares(
 ///  - `log_level`: Log level of the boot
 fn build_kernel_cmdline(console: &str, log_level: LogLevel) -> String {
     // A backend without a console gives an empty console part.
-    let mut cmdline = format!("{console} rdinit=/init").trim_start().to_string();
+    // A nested VM inside the sandbox uses shared memory for its RAM. Without
+    // huge pages for shared memory, the nested VM boots very slowly, and
+    // more slowly with more RAM.
+    let mut cmdline = format!("{console} rdinit=/init transparent_hugepage_shmem=advise")
+        .trim_start()
+        .to_string();
     if !matches!(log_level, LogLevel::Trace | LogLevel::Debug) {
         cmdline.push_str(" quiet loglevel=3");
     }
