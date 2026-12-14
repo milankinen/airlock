@@ -223,6 +223,67 @@ async fn pinned_digest_in_cache_is_used_without_resolve() {
     assert!(prepare_box(&changed, &changed_dir).await.is_err());
 }
 
+/// Test that a sandbox keeps its cached image when the pinned digest is not
+/// the digest in its record. A pin of a multi-platform index gives a record
+/// with the digest of the platform manifest. Without this, `airlock exec`
+/// finds no image and each start resolves the image again.
+///
+/// Two other sources give a record of the same form, and this test fixes
+/// their behaviour too: a pinned image from a local engine (the record has
+/// the image ID of the engine), and an old image that the user selected to
+/// keep after a change of the config to a pinned name. In the last case the
+/// start uses the old image and does not ask again.
+///   1. Cache an image under its platform digest, and give a sandbox a
+///      record with that digest and a name that pins an other digest
+///   2. Check that the sandbox has the image for the pinned name
+///   3. Start the sandbox with an unknown host, and check that it uses the
+///      cached image and keeps the record
+///   4. Check that an other pin of the same repository finds no image
+#[tokio::test]
+async fn pinned_index_digest_uses_image_of_stored_platform_digest() {
+    let tmp = temp_dir();
+    let data_dir = &data_dir_at(tmp.path());
+    let db = open_db(data_dir);
+    let index = format!("sha256:{}", "b".repeat(64));
+    let platform = format!("sha256:{}", "c".repeat(64));
+    let cached = image(&platform, vec![small_layer(data_dir, "sha256:L1")]);
+    write_cached_image(data_dir, &platform, &cached).unwrap();
+    let image_cfg = ImageRef {
+        resolution: Resolution::Registry,
+        ..ImageRef::auto(format!("airlock-test.invalid/none:1@{index}"))
+    };
+    let owner = ImageOwner::Sandbox(BOX_ID.into());
+    let stored = named(&image_cfg.name, &platform);
+    record::set(&db, &owner, stored.clone()).await.unwrap();
+
+    let load = |cfg| load_sandbox_image(&db, data_dir, &owner, cfg);
+    let loaded = load(&image_cfg).await.unwrap().unwrap();
+    assert_eq!(loaded.image_id, platform);
+    assert_eq!(loaded.name, image_cfg.name);
+
+    let vault = Vault::for_storage_type(crate::vault::VaultStorageType::Disabled);
+    let prepared = prepare(
+        &db,
+        data_dir,
+        &owner,
+        &sandbox_dir(data_dir, BOX_ID),
+        &image_cfg,
+        &vault,
+        OnImageChange::Refuse,
+    )
+    .await
+    .unwrap();
+    assert_eq!(prepared.image.image_id, platform);
+    assert_eq!(prepared.change, ImageChange::Unchanged);
+    assert_eq!(record::get(&db, &owner).await.unwrap(), Some(stored));
+
+    let other_pin = ImageRef {
+        name: format!("airlock-test.invalid/none:1@sha256:{}", "d".repeat(64)),
+        ..image_cfg.clone()
+    };
+    assert!(load(&other_pin).await.unwrap().is_none());
+}
+
 /// Test that two sandboxes with different names for one digest each keep
 /// their own name. The cached image is shared, but each sandbox has its own
 /// record. Otherwise a moved tag gives an image change although the config
