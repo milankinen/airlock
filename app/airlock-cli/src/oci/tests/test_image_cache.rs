@@ -228,11 +228,7 @@ async fn pinned_digest_in_cache_is_used_without_resolve() {
 /// with the digest of the platform manifest. Without this, `airlock exec`
 /// finds no image and each start resolves the image again.
 ///
-/// Two other sources give a record of the same form, and this test fixes
-/// their behaviour too: a pinned image from a local engine (the record has
-/// the image ID of the engine), and an old image that the user selected to
-/// keep after a change of the config to a pinned name. In the last case the
-/// start uses the old image and does not ask again.
+/// A local engine also stores a different digest, its local image ID.
 ///   1. Cache an image under its platform digest, and give a sandbox a
 ///      record with that digest and a name that pins an other digest
 ///   2. Check that the sandbox has the image for the pinned name
@@ -256,8 +252,10 @@ async fn pinned_index_digest_uses_image_of_stored_platform_digest() {
     let stored = named(&image_cfg.name, &platform);
     record::set(&db, &owner, stored.clone()).await.unwrap();
 
-    let load = |cfg| load_sandbox_image(&db, data_dir, &owner, cfg);
-    let loaded = load(&image_cfg).await.unwrap().unwrap();
+    let loaded = load_sandbox_image(&db, data_dir, &owner)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(loaded.image_id, platform);
     assert_eq!(loaded.name, image_cfg.name);
 
@@ -275,19 +273,77 @@ async fn pinned_index_digest_uses_image_of_stored_platform_digest() {
     .unwrap();
     assert_eq!(prepared.image.image_id, platform);
     assert_eq!(prepared.change, ImageChange::Unchanged);
-    assert_eq!(record::get(&db, &owner).await.unwrap(), Some(stored));
+    assert_eq!(
+        record::get(&db, &owner).await.unwrap(),
+        Some(stored.clone())
+    );
 
     let other_pin = ImageRef {
         name: format!("airlock-test.invalid/none:1@sha256:{}", "d".repeat(64)),
         ..image_cfg.clone()
     };
-    assert!(load(&other_pin).await.unwrap().is_none());
+    assert!(sandbox_image(data_dir, Some(&stored), &other_pin).is_none());
+
+    // Switching from the index to its platform manifest only changes the name.
+    let direct = ImageRef {
+        name: format!("airlock-test.invalid/none:1@{platform}"),
+        ..image_cfg
+    };
+    let prepared = prepare(
+        &db,
+        data_dir,
+        &owner,
+        &sandbox_dir(data_dir, BOX_ID),
+        &direct,
+        &vault,
+        OnImageChange::Refuse,
+    )
+    .await
+    .unwrap();
+    assert_eq!(prepared.change, ImageChange::Unchanged);
+    assert_eq!(
+        record::get(&db, &owner).await.unwrap(),
+        Some(named(&direct.name, &platform))
+    );
+}
+
+/// A declined change leaves the old record in place. Exec resumes that
+/// image while start must resolve the new reference, pinned or tagged.
+#[tokio::test]
+async fn resume_uses_only_the_recorded_image() {
+    let tmp = temp_dir();
+    let data_dir = &data_dir_at(tmp.path());
+    let db = open_db(data_dir);
+    let owner = ImageOwner::Sandbox(BOX_ID.into());
+    let platform = format!("sha256:{}", "c".repeat(64));
+    let old = named(
+        &format!("ubuntu:22.04@sha256:{}", "a".repeat(64)),
+        &platform,
+    );
+    let cached = image(&platform, vec![small_layer(data_dir, "sha256:L1")]);
+    let resume = || load_sandbox_image(&db, data_dir, &owner);
+    write_cached_image(data_dir, &platform, &cached).unwrap();
+    assert!(resume().await.unwrap().is_none());
+    record::set(&db, &owner, old.clone()).await.unwrap();
+
+    let next = ImageRef::auto(format!("ubuntu:24.04@sha256:{}", "b".repeat(64)));
+    let tag = ImageRef::auto("ubuntu:24.04");
+    for cfg in [&next, &tag] {
+        assert!(sandbox_image(data_dir, Some(&old), cfg).is_none());
+    }
+    let resumed = resume().await.unwrap().unwrap();
+    assert_eq!(resumed.image_id, platform);
+    assert_eq!(resumed.name, old.name);
+    assert_eq!(record::get(&db, &owner).await.unwrap(), Some(old));
+
+    let wrong = image("sha256:wrong", cached.image_layers.clone());
+    write_cached_image(data_dir, &platform, &wrong).unwrap();
+    assert!(resume().await.unwrap().is_none());
 }
 
 /// Test that two sandboxes with different names for one digest each keep
 /// their own name. The cached image is shared, but each sandbox has its own
-/// record. Otherwise a moved tag gives an image change although the config
-/// did not change, and `airlock exec` finds no image.
+/// record. Each start and exec must use the owner's reference.
 ///   1. Cache one image, and give two sandboxes records with different names
 ///      for it
 ///   2. Start each sandbox two times. No registry is available, so a start
@@ -341,13 +397,17 @@ async fn sandboxes_with_different_names_for_one_image_keep_own_names() {
         }
     }
     for (owner, _, cfg) in &boxes {
-        let load = |cfg| load_sandbox_image(&db, data_dir, owner, cfg);
-        assert!(load(cfg).await.unwrap().is_some());
+        let loaded = load_sandbox_image(&db, data_dir, owner)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.name, cfg.name);
+        let stored = record::get(&db, owner).await.unwrap();
         let other = if cfg.name == bookworm.name {
             &twelve
         } else {
             &bookworm
         };
-        assert!(load(other).await.unwrap().is_none());
+        assert!(sandbox_image(data_dir, stored.as_ref(), other).is_none());
     }
 }

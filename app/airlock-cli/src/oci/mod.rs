@@ -196,8 +196,7 @@ pub async fn prepare(
     // `if-changed` does not use this shortcut on purpose. The network request
     // is the purpose of that policy. A digest-pinned reference always takes
     // the fast path: it names one immutable image, so there is nothing to
-    // detect. The cached image is the image that the resolution of this
-    // name gave, or the old image that the user selected to keep.
+    // detect. Keeping an old image leaves its original reference intact.
     if let Some(img) = cached.clone()
         && (image_cfg.pull_policy == PullPolicy::IfNotPresent
             || image_cfg.pinned_digest().is_some())
@@ -266,18 +265,15 @@ pub async fn prepare(
             // share it, and the `image_id` describes neither image.
             // A return here makes this mismatch impossible. A digest gets to
             // `ensure_image` only from the same resolution as its source.
-            let old_image = cache::image_path(data_dir, &old.digest)
-                .ok()
-                .and_then(|path| read_ready_image(data_dir, &path));
-            if let Some(mut old) = old_image {
-                old.name.clone_from(image_name);
-                return use_cached_image(db, owner, sandbox_dir, old)
-                    .await
-                    .map(|image| PreparedImage {
-                        image,
-                        change: ImageChange::KeepOld,
-                        pin: None,
-                    });
+            // Keep the record intact so the next start checks the requested
+            // reference again, even when it is pinned or uses if-not-present.
+            if let Some(image) = cached_image(data_dir, &old.digest, &old.name) {
+                prepare_cached_overlay(sandbox_dir, &image)?;
+                return Ok(PreparedImage {
+                    image,
+                    change: ImageChange::KeepOld,
+                    pin: None,
+                });
             }
             change = ImageChange::OldImageGone;
             cli::log!(
@@ -354,13 +350,19 @@ async fn use_cached_image(
         name: image.name.clone(),
     };
     record::set(db, owner, record).await?;
+    prepare_cached_overlay(sandbox_dir, &image)?;
+    Ok(image)
+}
+
+/// Report the cached image and prepare the overlay without changing its record.
+fn prepare_cached_overlay(sandbox_dir: &VerifiedPath, image: &OciImage) -> anyhow::Result<()> {
     cli::log!(
         "  {} {}",
         cli::check(),
         messages::oci::image_cached(cli::dim(&image.image_id[..19.min(image.image_id.len())]))
     );
     sandbox_dir.join("overlay")?.mkdirs()?;
-    Ok(image)
+    Ok(())
 }
 
 /// Check that `digest` has the form `sha256:<64 lowercase hex digits>`.
@@ -504,26 +506,16 @@ pub(crate) fn read_ready_image(data_dir: &DataDir, path: &VerifiedPath) -> Optio
         .then_some(image)
 }
 
-/// Get the image that the last `airlock start` prepared for a sandbox. Uses
-/// no network.
-/// Args:
-///  - `db`: The airlock database with the image records
-///  - `data_dir`: Airlock data directory
-///  - `owner`: Owner of the image record (the sandbox)
-///  - `image_cfg`: Configured image
-///
-/// Returns:
-///   The image, or `None` if the sandbox has no complete image on disk for
-///   the configured name or its pinned digest. Then `airlock start` must
-///   prepare it.
+/// Resume the recorded image without resolving the configured reference.
+/// The last run may have kept an older image. Only start reconciles changes.
 pub(crate) async fn load_sandbox_image(
     db: &Db,
     data_dir: &DataDir,
     owner: &ImageOwner,
-    image_cfg: &ImageRef,
 ) -> anyhow::Result<Option<OciImage>> {
-    let stored = record::get(db, owner).await?;
-    Ok(sandbox_image(data_dir, stored.as_ref(), image_cfg))
+    Ok(record::get(db, owner)
+        .await?
+        .and_then(|stored| cached_image(data_dir, &stored.digest, &stored.name)))
 }
 
 /// Get the cached image of a sandbox with the image record `stored`.
@@ -539,15 +531,8 @@ fn sandbox_image(
         // A pinned digest names one image, thus the name is not necessary.
         // A new sandbox from a template uses this.
         (Some(pinned), None) => pinned,
-        // The record of a pinned name does not always have the pinned
-        // digest. A pin of a multi-platform index gives the digest of the
-        // platform manifest, and a local engine gives its image ID. The
-        // name contains the pin, and `prepare` writes a record with this
-        // name and an other digest in two cases only: after the pin check
-        // of the resolution, or when the user selects to keep the old image
-        // after a change of the config. Thus an equal name is sufficient.
-        // In the second case the sandbox keeps the old image and the next
-        // start does not ask again, the same as for a name without a pin.
+        // The full reference includes any index pin. The cache key is
+        // the platform manifest digest or the local engine's image ID.
         (pinned, Some(stored))
             if stored.name == image_cfg.name || pinned == Some(stored.digest.as_str()) =>
         {
@@ -555,8 +540,16 @@ fn sandbox_image(
         }
         _ => return None,
     };
+    cached_image(data_dir, digest, &image_cfg.name)
+}
+
+/// The cache is shared by digest, so its name may belong to another sandbox.
+fn cached_image(data_dir: &DataDir, digest: &str, name: &str) -> Option<OciImage> {
     let mut image = read_ready_image(data_dir, &cache::image_path(data_dir, digest).ok()?)?;
-    image.name.clone_from(&image_cfg.name);
+    if image.image_id != digest {
+        return None;
+    }
+    name.clone_into(&mut image.name);
     Some(image)
 }
 

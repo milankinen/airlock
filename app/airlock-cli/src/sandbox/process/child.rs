@@ -504,14 +504,9 @@ async fn prepare_last_run(
     let resolved = &last.resolved;
 
     let owner = oci::ImageOwner::sandbox(sandbox_dir)?;
-    let image = oci::load_sandbox_image(
-        &context.db,
-        &context.data,
-        &owner,
-        &resolved.values.vm.image,
-    )
-    .await?
-    .ok_or_else(|| anyhow::anyhow!(messages::sandbox_process::IMAGE_MISSING_RUN_START))?;
+    let image = oci::load_sandbox_image(&context.db, &context.data, &owner)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!(messages::sandbox_process::IMAGE_MISSING_RUN_START))?;
     if !sandbox::has_disk(sandbox_dir) {
         anyhow::bail!(messages::sandbox_process::DISK_MISSING_RUN_START);
     }

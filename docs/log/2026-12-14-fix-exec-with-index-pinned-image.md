@@ -41,14 +41,16 @@ compare it with the config.
 `sandbox_image` now also accepts a record whose name is equal to the
 configured name, also for a pinned name. The name contains the pin, and
 `prepare` writes the record only after the pin check of the resolution.
-The image records need no new field, and sandboxes that have the
-problem work again without a new start.
+Existing records with a resolved index work without a new start.
 
-One behaviour changes with this. If the user changes the config to a
-pinned name and selects to keep the old image, the record has the new
-name and the old digest. The next start then uses the old image and does
-not ask again. Before the fix it resolved and asked at each start. A
-name with a tag and `if-not-present` already behaves this way.
+If the user keeps the old image, its record stays unchanged. The next
+`start` resolves a changed reference again and asks only if the resolved
+digest differs. If two references resolve to the same image, `start`
+updates the name without asking.
+
+`exec` and `acp` resume the recorded image even when the last saved
+configuration requested another one. They require a record, a matching
+cache entry with all layers present, and a sandbox disk.
 
 ## Test
 

@@ -25,9 +25,9 @@ pub(super) type Table = Database<Str, Bytes>;
 /// The image of a sandbox or a template.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ImageRecord {
-    /// Image digest.
+    /// Cache key: platform manifest digest or local image ID.
     pub digest: String,
-    /// Configured image name.
+    /// Full reference of the selected image, including any index pin.
     pub name: String,
 }
 
