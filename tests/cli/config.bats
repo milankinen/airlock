@@ -54,7 +54,7 @@ image = "project:1"'
 #      warning
 @test "config without project config warns and prints empty document" {
     local err="$TEST_TEMP_DIR/stderr" out
-    out="$(env XDG_DATA_HOME="$TEST_DATA_HOME" NO_COLOR=1 HOME="$TEST_TEMP_DIR" \
+    out="$(env XDG_DATA_HOME="$TEST_DATA_HOME" NO_COLOR=1 HOME="$TEST_HOME" \
         RUST_BACKTRACE=0 "$AIRLOCK" config --format json 2>"$err" </dev/null)"
     [ "$out" = "{}" ]
     grep -q "no project config for $PWD" "$err"
@@ -109,7 +109,7 @@ image = "project:1"'
     write_config '[vm]
 image = "project:1"'
     local out
-    out="$(env XDG_DATA_HOME="$TEST_DATA_HOME" NO_COLOR=1 HOME="$TEST_TEMP_DIR" \
+    out="$(env XDG_DATA_HOME="$TEST_DATA_HOME" NO_COLOR=1 HOME="$TEST_HOME" \
         RUST_BACKTRACE=0 "$AIRLOCK" config --format json 2>/dev/null </dev/null)"
     python3 -c 'import json,sys; assert json.load(sys.stdin)["vm"]["image"] == "project:1"' <<<"$out"
 }

@@ -37,13 +37,18 @@ make_data_home() {
     mktemp -d /tmp/airlock-test.XXXXXX
 }
 
-# Make a new $TEST_TEMP_DIR and go into it. run_airlock uses it as HOME.
-# Also make the $TEST_DATA_HOME of the test.
+# Make a new $TEST_TEMP_DIR with a home and a project dir, and go into the
+# project dir. run_airlock uses $TEST_HOME as HOME. Also make the
+# $TEST_DATA_HOME of the test. The home must not contain the project:
+# macOS keeps the data directory in the home, and airlock refuses a data
+# directory in the project.
 setup_temp_dir() {
     mkdir -p "$TEST_TEMP_ROOT"
     TEST_TEMP_DIR="$(mktemp -d "$TEST_TEMP_ROOT/XXXXXXXX")"
+    TEST_HOME="$TEST_TEMP_DIR/home"
     TEST_DATA_HOME="$(make_data_home)"
-    cd "$TEST_TEMP_DIR" || return 1
+    mkdir -p "$TEST_HOME" "$TEST_TEMP_DIR/project"
+    cd "$TEST_TEMP_DIR/project" || return 1
 }
 
 # Give each test its own temp directory.

@@ -46,10 +46,9 @@ load helpers
 #   3. After each file, check that its image is used
 #   4. Check that the CPU value of the first file stays
 @test "config files of user and project apply in precedence order" {
-    mkdir -p .airlock proj
-    printf '[vm]\nimage = "user-airlock:1"\ncpus = 1\n' >.airlock/airlock.toml
-    printf '[vm]\nimage = "user-config:1"\n' >.airlock/config.toml
-    cd proj
+    mkdir -p "$TEST_HOME/.airlock"
+    printf '[vm]\nimage = "user-airlock:1"\ncpus = 1\n' >"$TEST_HOME/.airlock/airlock.toml"
+    printf '[vm]\nimage = "user-config:1"\n' >"$TEST_HOME/.airlock/config.toml"
     make_box
 
     run_airlock info
@@ -57,7 +56,7 @@ load helpers
     assert_output_contains "Image:    user-config:1"
     assert_output_contains "CPUs:     1"
 
-    printf '[vm]\nimage = "user:1"\n' >"$TEST_TEMP_DIR/.airlock.toml"
+    printf '[vm]\nimage = "user:1"\n' >"$TEST_HOME/.airlock.toml"
     run_airlock info
     assert_output_contains "Image:    user:1"
 
@@ -138,9 +137,8 @@ TOKEN = { value = "x", masked = true }' "invalid configuration"
 #   2. Run info
 #   3. Check that there are no packs
 @test "leftover tools table in user or project config is ignored" {
-    mkdir -p .airlock proj
-    printf '[tools]\npython = {}\n' >.airlock/config.toml
-    cd proj
+    mkdir -p "$TEST_HOME/.airlock"
+    printf '[tools]\npython = {}\n' >"$TEST_HOME/.airlock/config.toml"
     make_box
     write_config '[tools]
 python = {}'
@@ -157,11 +155,10 @@ python = {}'
 #   3. Run info and check both packs and the preset network rule, and that
 #      the preset does not become the claude pack
 @test "packs list in one file and packs table in another both apply" {
-    mkdir -p .airlock proj
-    cd proj
+    mkdir -p "$TEST_HOME/.airlock"
     # Make the sandbox first. The preset needs a token to start.
     make_box
-    printf 'presets = ["claude-code"]\n' >../.airlock/config.toml
+    printf 'presets = ["claude-code"]\n' >"$TEST_HOME/.airlock/config.toml"
     write_config '[packs]
 python = { version = "1" }
 rust = { version = 1 }'
@@ -178,8 +175,6 @@ rust = { version = 1 }'
 #   1. Enable python in the local config and disable it in airlock.toml
 #   2. Run info and check that python is not shown
 @test "packs entry disabled in project file overrides local file entry" {
-    mkdir proj
-    cd proj
     make_box
     printf '[packs]\npython = { version = 1 }\n' >"$BOX_DIR/airlock.toml"
     write_config '[packs]

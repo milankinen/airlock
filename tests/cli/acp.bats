@@ -15,7 +15,7 @@ load helpers
 @test "acp without started sandbox replies error to session/new" {
     local input stdout
     input='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
-{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"'"$TEST_TEMP_DIR"'","mcpServers":[]}}'
+{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"'"$PWD"'","mcpServers":[]}}'
     local out="$TEST_TEMP_DIR/stdout"
     : >"$out"
     # The proxy drops a pending agent start at the client end. Thus keep
@@ -27,7 +27,7 @@ load helpers
             sleep 0.1
         done
     } | env XDG_DATA_HOME="$TEST_DATA_HOME" \
-        NO_COLOR=1 HOME="$TEST_TEMP_DIR" RUST_BACKTRACE=0 \
+        NO_COLOR=1 HOME="$TEST_HOME" RUST_BACKTRACE=0 \
         "$AIRLOCK" acp -- agent >"$out" 2>"$TEST_TEMP_DIR/stderr" && status=0 || status=$?
     assert_success
     stdout="$(cat "$out")"

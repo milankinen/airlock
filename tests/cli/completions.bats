@@ -13,7 +13,7 @@ setup() {
 # words in the arguments. The last argument is the word to complete. Sets
 # $status, $output and $lines.
 bash_complete() {
-    run env XDG_DATA_HOME="$TEST_DATA_HOME" HOME="$TEST_TEMP_DIR" NO_COLOR=1 \
+    run env XDG_DATA_HOME="$TEST_DATA_HOME" HOME="$TEST_HOME" NO_COLOR=1 \
         bash -c '
             airlock="$1"
             shift
@@ -87,18 +87,18 @@ make_template() {
 #   2. Check that the old text and the line are in the file
 #   3. Run install again and check that the file has the line one time
 @test "completions install adds line to bashrc one time" {
-    echo "export FOO=1" >.bashrc
+    echo "export FOO=1" >"$TEST_HOME/.bashrc"
 
     SHELL=/bin/bash XDG_CONFIG_HOME="" run_airlock completions install
     assert_success
     assert_output_contains "Added completions to"
-    grep -qx "export FOO=1" .bashrc
-    grep -qF 'eval "$(airlock completions script bash)"' .bashrc
+    grep -qx "export FOO=1" "$TEST_HOME/.bashrc"
+    grep -qF 'eval "$(airlock completions script bash)"' "$TEST_HOME/.bashrc"
 
     SHELL=/bin/bash XDG_CONFIG_HOME="" run_airlock completions install
     assert_success
     assert_output_contains "already"
-    [[ "$(grep -cF 'airlock completions script' .bashrc)" -eq 1 ]]
+    [[ "$(grep -cF 'airlock completions script' "$TEST_HOME/.bashrc")" -eq 1 ]]
 }
 
 # Test that install does not add the line when the startup file loads the
@@ -109,18 +109,18 @@ make_template() {
 #   3. Write a .bashrc with a custom line for the bash script
 #   4. Run install bash and check that the file did not change
 @test "completions install keeps custom completion line" {
-    echo 'eval "$(airlock completions script zsh)"' >.bashrc
+    echo 'eval "$(airlock completions script zsh)"' >"$TEST_HOME/.bashrc"
     SHELL=/bin/bash XDG_CONFIG_HOME="" run_airlock completions install
     assert_success
     assert_output_contains "Added completions to"
 
-    printf '%s\n' 'source <(/opt/bin/airlock  completions script bash)' >.bashrc
+    printf '%s\n' 'source <(/opt/bin/airlock  completions script bash)' >"$TEST_HOME/.bashrc"
     local before
-    before="$(cat .bashrc)"
+    before="$(cat "$TEST_HOME/.bashrc")"
     SHELL=/bin/bash XDG_CONFIG_HOME="" run_airlock completions install
     assert_success
     assert_output_contains "already"
-    [[ "$(cat .bashrc)" == "$before" ]]
+    [[ "$(cat "$TEST_HOME/.bashrc")" == "$before" ]]
 }
 
 # Test that install for zsh and fish writes the startup file of that shell.
@@ -138,7 +138,7 @@ make_template() {
     XDG_CONFIG_HOME="" run_airlock completions install fish
     assert_success
     grep -qF 'airlock completions script fish | source' \
-        .config/fish/completions/airlock.fish
+        "$TEST_HOME/.config/fish/completions/airlock.fish"
 
     XDG_CONFIG_HOME="$PWD/xdg" run_airlock completions install fish
     assert_success
@@ -154,5 +154,5 @@ make_template() {
     SHELL=/bin/tcsh run_airlock completions install
     assert_failure 1
     assert_output_contains 'unknown shell "/bin/tcsh"'
-    [[ ! -e .bashrc && ! -e .zshrc ]]
+    [[ ! -e "$TEST_HOME/.bashrc" && ! -e .zshrc ]]
 }

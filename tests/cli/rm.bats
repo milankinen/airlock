@@ -54,10 +54,10 @@ setup() {
 @test "rm removes sandbox and keeps project and user files" {
     make_sandbox_disk
     write_config '[vm]'
-    mkdir -p .airlock "$TEST_TEMP_DIR/.airlock/claude"
+    mkdir -p .airlock "$TEST_HOME/.airlock/claude"
     printf 'x\n' > .airlock/notes.txt
-    printf 'x\n' > "$TEST_TEMP_DIR/.airlock/claude/settings.json"
-    printf 'v\n' > "$TEST_TEMP_DIR/.airlock/vault.json"
+    printf 'x\n' > "$TEST_HOME/.airlock/claude/settings.json"
+    printf 'v\n' > "$TEST_HOME/.airlock/vault.json"
     run_airlock rm -f
     assert_success
     assert_output_contains "Sandbox removed"
@@ -65,7 +65,7 @@ setup() {
     run_airlock ls
     assert_output_contains "No sandboxes in"
     [[ -f airlock.toml && -f .airlock/notes.txt ]]
-    [[ -f "$TEST_TEMP_DIR/.airlock/claude/settings.json" && -f "$TEST_TEMP_DIR/.airlock/vault.json" ]]
+    [[ -f "$TEST_HOME/.airlock/claude/settings.json" && -f "$TEST_HOME/.airlock/vault.json" ]]
 
     run_airlock rm -f
     assert_success
