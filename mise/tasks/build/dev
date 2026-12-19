@@ -3,10 +3,18 @@
 #MISE depends=["build:initramfs", "build:kernel", "build:libkrun", "fetch:cloud-hypervisor", "build:virtiofsd", {task="build:notifier", env={NOTIFIER_BUNDLE_ID="io.github.milankinen.airlock.dev.notify"}}]
 #MISE sources=["app/airlock-cli/**/*", "app/airlock-common/**/*", "app/airlock-monitor/**/*", "packs/**/*", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "target/vm/*"]
 #MISE outputs=["{{ env.CARGO_TARGET_DIR | default(value='target') }}/debug/airlock"]
+# Signing (macOS only): with APPLE_SIGNING_IDENTITY set, the task signs with
+# that identity and stops if the signing fails. Otherwise it signs ad hoc.
+# The binary needs the entitlements to start VMs.
 set -euo pipefail
 
 cargo build -p airlock-cli --features dev "$@"
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
-  codesign --entitlements entitlements.plist --force -s "${APPLE_SIGNIN_ID:--}" "${CARGO_TARGET_DIR:-target}/debug/airlock" 2>/dev/null || true
+  bin="${CARGO_TARGET_DIR:-target}/debug/airlock"
+  if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+    codesign --entitlements entitlements.plist --force --sign "$APPLE_SIGNING_IDENTITY" "$bin"
+  else
+    codesign --entitlements entitlements.plist --force --sign - "$bin" 2>/dev/null || true
+  fi
 fi
