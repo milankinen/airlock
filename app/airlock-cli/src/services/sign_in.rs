@@ -320,7 +320,9 @@ mod tests {
 
     use super::*;
     use crate::rpc::browser::checked_url;
-    use crate::test_cfg::services::{free_claude_callback_port, idle_guest};
+    use crate::test_cfg::services::{
+        busy_claude_callback_port, free_claude_callback_port, idle_guest,
+    };
     use crate::test_cfg::{block_on_local, eventually_async};
 
     // Sign-in URLs in the form that Claude Code and Codex open.
@@ -484,6 +486,23 @@ mod tests {
         sign_in.allow(&Url::parse(&raw).unwrap())
     }
 
+    /// Allow the Claude Code URL on a free callback port.
+    /// Returns:
+    ///   The port that the forward holds.
+    fn allow_on_free_port(sign_in: &LoopbackSignIn) -> u16 {
+        // A parallel test can take a free port before the forward binds it.
+        // Then try a new port.
+        for _ in 0..10 {
+            let port = free_claude_callback_port();
+            match allow(sign_in, port) {
+                GrantAnswer::Allow => return port,
+                GrantAnswer::Refuse(r) if r.contains("in use") => {}
+                answer => panic!("{answer:?}"),
+            }
+        }
+        panic!("no free callback port");
+    }
+
     /// Test that a sign-in on a new port replaces the old forward and frees its
     /// port, and that a detach frees the last port.
     ///   1. Allow a sign-in on a first port and check that the port is held
@@ -495,12 +514,10 @@ mod tests {
     fn sign_in_on_new_port_replaces_forward_and_detach_frees_port() {
         block_on_local(async {
             let sign_in = claude_sign_in();
-            let first = free_claude_callback_port();
-            assert_eq!(allow(&sign_in, first), GrantAnswer::Allow);
+            let first = allow_on_free_port(&sign_in);
             assert!(reverse_forward::bind_exclusive(first, first).is_err());
             assert_eq!(allow(&sign_in, first), GrantAnswer::Allow);
-            let second = free_claude_callback_port();
-            assert_eq!(allow(&sign_in, second), GrantAnswer::Allow);
+            let second = allow_on_free_port(&sign_in);
             assert!(reverse_forward::bind_exclusive(second, second).is_err());
             // The old forward closes in a task on this thread.
             eventually_async("replaced forward frees its port", async || {
@@ -524,10 +541,9 @@ mod tests {
     fn sign_in_on_busy_port_is_refused_and_keeps_forward() {
         block_on_local(async {
             let sign_in = claude_sign_in();
-            let held = free_claude_callback_port();
-            assert_eq!(allow(&sign_in, held), GrantAnswer::Allow);
-            let port = free_claude_callback_port();
-            let _busy = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+            let held = allow_on_free_port(&sign_in);
+            let busy = busy_claude_callback_port();
+            let port = busy.local_addr().unwrap().port();
             let answer = allow(&sign_in, port);
             assert!(
                 matches!(&answer, GrantAnswer::Refuse(r) if r.contains("in use")),

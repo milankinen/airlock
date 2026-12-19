@@ -131,6 +131,19 @@ pub fn free_claude_callback_port() -> u16 {
     free_port_in(32768..=60999)
 }
 
+/// A loopback listener on a port in the callback port range of Claude
+/// Code. The port stays in use while the listener lives.
+pub fn busy_claude_callback_port() -> std::net::TcpListener {
+    loop {
+        // Keep the first bind. A probe and a second bind leave a gap in
+        // which a parallel test can take the port.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        if (32768..=60999).contains(&listener.local_addr().unwrap().port()) {
+            return listener;
+        }
+    }
+}
+
 /// One request as `next` received it.
 #[derive(Clone, Debug)]
 pub struct Got {
