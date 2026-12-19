@@ -195,8 +195,9 @@ pub async fn prepare(
     //
     // `if-changed` does not use this shortcut on purpose. The network request
     // is the purpose of that policy. A digest-pinned reference always takes
-    // the fast path: it names one immutable image, so a matching name means
-    // a matching digest and there is nothing to detect.
+    // the fast path: it names one immutable image, so there is nothing to
+    // detect. The cached image is the image that the resolution of this
+    // name gave, or the old image that the user selected to keep.
     if let Some(img) = cached.clone()
         && (image_cfg.pull_policy == PullPolicy::IfNotPresent
             || image_cfg.pinned_digest().is_some())
@@ -538,8 +539,20 @@ fn sandbox_image(
         // A pinned digest names one image, thus the name is not necessary.
         // A new sandbox from a template uses this.
         (Some(pinned), None) => pinned,
-        (Some(pinned), Some(stored)) if stored.digest == pinned => pinned,
-        (None, Some(stored)) if stored.name == image_cfg.name => &stored.digest,
+        // The record of a pinned name does not always have the pinned
+        // digest. A pin of a multi-platform index gives the digest of the
+        // platform manifest, and a local engine gives its image ID. The
+        // name contains the pin, and `prepare` writes a record with this
+        // name and an other digest in two cases only: after the pin check
+        // of the resolution, or when the user selects to keep the old image
+        // after a change of the config. Thus an equal name is sufficient.
+        // In the second case the sandbox keeps the old image and the next
+        // start does not ask again, the same as for a name without a pin.
+        (pinned, Some(stored))
+            if stored.name == image_cfg.name || pinned == Some(stored.digest.as_str()) =>
+        {
+            &stored.digest
+        }
         _ => return None,
     };
     let mut image = read_ready_image(data_dir, &cache::image_path(data_dir, digest).ok()?)?;
