@@ -37,7 +37,7 @@ pub async fn find_or_register(context: &Context, host_cwd: &VerifiedPath) -> Res
 /// Check that `sandbox` is still in the registry. Call it with the startup
 /// lock held.
 /// Returns:
-///   Error if `airlock sandboxes rm` removed the sandbox after the lookup.
+///   Error if `airlock rm` removed the sandbox after the lookup.
 ///   The directory of the removed sandbox goes then too.
 // The removal needs free locks. A removal between the lookup and the
 // lock, or the directory step, can leave an empty directory. It goes here.

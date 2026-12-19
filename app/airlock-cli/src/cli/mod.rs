@@ -12,6 +12,7 @@ pub mod cmd_config;
 pub mod cmd_exec;
 pub mod cmd_info;
 pub mod cmd_internal;
+pub mod cmd_ls;
 pub mod cmd_network;
 pub mod cmd_rm;
 pub mod cmd_sandbox;
@@ -48,12 +49,12 @@ const COMMAND_GROUPS: [(&str, &[&str]); 3] = [
     (
         messages::cli::HELP_SANDBOX_TITLE,
         &[
-            "start", "exec", "stop", "info", "config", "network", "remove",
+            "start", "exec", "stop", "info", "config", "network", "ls", "rm",
         ],
     ),
     (
         messages::cli::HELP_MANAGEMENT_TITLE,
-        &["sandboxes", "templates", "secrets"],
+        &["templates", "secrets"],
     ),
     (
         messages::cli::HELP_MISC_TITLE,

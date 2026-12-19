@@ -76,8 +76,8 @@ airlock start                       # Start a sandbox VM and open a shell
 airlock start -- ls /usr            # Run a one-off command in the VM
 airlock exec bash                   # Attach to a running VM
 airlock info                        # Show sandbox status and config
-airlock remove                      # Remove sandbox state
-airlock sandboxes list              # List sandboxes
+airlock ls                          # List sandboxes
+airlock rm                          # Remove sandbox state
 airlock self-update                 # Update airlock to the latest release
 ```
 

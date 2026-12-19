@@ -48,7 +48,7 @@ User-level state stays in `~/.airlock/`:
 
 The `sandboxes` database in `db/` maps each sandbox id to its canonical
 project directory. It is the registry of the sandboxes in `boxes/`.
-`airlock sandboxes list` shows it. The id is 8 random lowercase base32
+`airlock ls` shows it. The id is 8 random lowercase base32
 characters.
 
 ## Template directory
@@ -102,7 +102,7 @@ The sandbox directory is never in the project. The sandbox guest cannot
 write it.
 
 airlock writes the JSON files atomically (temp file and rename) under the
-sandbox locks. Other processes (`airlock sandboxes list`, `airlock info`)
+sandbox locks. Other processes (`airlock ls`, `airlock info`)
 read them at the same time without a wait.
 
 The local project config (`airlock.<ext>`) is the file that the setup
@@ -169,7 +169,7 @@ Two lock files in the sandbox directory control the use of a sandbox:
 * `run.lock` is held with an exclusive `flock` from the start of the
   sandbox process until it exits, and contains its PID for diagnostics.
   While it is held, the sandbox is booting, running or stopping.
-  `airlock rm`, `airlock sandboxes remove` and the status list check it
+  `airlock rm` and the status list check it
   without waiting.
 * `startup.lock` makes sure that only one process at a time starts the
   sandbox process. The starter holds it while it decides, and the

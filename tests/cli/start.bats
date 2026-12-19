@@ -32,7 +32,7 @@ setup() {
     assert_failure 2
     assert_output_contains "no airlock config in $PWD, run \`airlock start\` in a terminal, or create airlock.toml"
     [[ ! -e airlock.toml ]]
-    run_airlock sandboxes list
+    run_airlock ls
     assert_output_contains "No sandboxes in"
 }
 
@@ -179,7 +179,7 @@ python = { version = $version }"
 #   2. Run start
 #   3. Check that there is no question and that the sandbox prepare starts
 #   4. Check that the project has no .airlock directory and that
-#      `sandboxes list` is empty
+#      `airlock ls` is empty
 @test "start with packs and no sandbox disk asks no question without terminal" {
     write_config "$BAD_IMAGE
 
@@ -190,7 +190,7 @@ python = { version = 1 }"
     assert_output_not_contains "tools changed"
     assert_output_contains "Preparing sandbox"
     [[ ! -e .airlock ]]
-    run_airlock sandboxes list
+    run_airlock ls
     assert_success
     assert_output_contains "No sandboxes in"
 }
@@ -221,7 +221,7 @@ python = { version = 1 }"
 #   1. Make a legacy sandbox and write a config
 #   2. Run start
 #   3. Check exit code 1 and the hint
-#   4. Check that the old sandbox stays and that `sandboxes list` is empty
+#   4. Check that the old sandbox stays and that `airlock ls` is empty
 @test "start without terminal refuses to re-create old project sandbox" {
     make_legacy_sandbox
     write_config "$BAD_IMAGE"
@@ -230,7 +230,7 @@ python = { version = 1 }"
     assert_output_contains "not supported anymore"
     assert_output_contains "run \`airlock start\` in a terminal, or with --yes, to remove .airlock and re-create the sandbox"
     [[ -e .airlock/sandbox/disk.img && -e .airlock/sandbox/disk.id ]]
-    run_airlock sandboxes list
+    run_airlock ls
     assert_output_contains "No sandboxes in"
 }
 

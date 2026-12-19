@@ -2,13 +2,14 @@
 
 ## View current sandbox
 
-The `airlock info` command shows the sandbox and the configuration 
-of the current project. It is a shortcut for `airlock sandboxes info` 
-without an id:
+The `airlock info` command shows the sandbox and the configuration
+of the current project. With an id, it shows that sandbox (see
+`airlock ls`).
 
 ```bash
 airlock info
-airlock info --json   # Sandbox details as JSON, for scripts
+airlock info k3x7q2ma   # Details of one sandbox, by id
+airlock info --json     # Sandbox details as JSON, for scripts
 ```
 
 The output includes the image name, CPU and memory allocation, disk usage,
@@ -65,12 +66,11 @@ The pack status is one of these:
 
 ## Listing sandboxes
 
-The `airlock sandboxes` command (alias `airlock sandbox`) shows the
-sandboxes in the airlock data directory (see [Where airlock keeps sandbox data](#where-airlock-keeps-sandbox-data)):
+The `airlock ls` command shows the sandboxes in the airlock data
+directory (see [Where airlock keeps sandbox data](#where-airlock-keeps-sandbox-data)):
 
 ```bash
-airlock sandboxes list            # All sandboxes in the data directory (alias: ls)
-airlock sandboxes info k3x7q2ma   # Details of one sandbox (as `airlock info`)
+airlock ls
 ```
 
 The list shows the id, the status, the last run, the disk use and the
@@ -79,7 +79,11 @@ exists, the list shows `(missing)` next to it.
 
 The list does not show sandboxes in a project directory. `airlock info`
 shows them when you run it in their project. If the project directory of
-a sandbox is gone, `airlock sandboxes info` shows only the sandbox.
+a sandbox is gone, `airlock info <id>` shows only the sandbox.
+
+Do not use the old `airlock sandboxes` command. It still works but
+prints a deprecation warning. Use `airlock ls`, `airlock info`,
+`airlock config` and `airlock rm` instead.
 
 ## Export the config
 
@@ -87,7 +91,7 @@ In case you want to view or export the sandbox config, use `airlock config`:
 
 ```bash
 airlock config                        # Show current sandbox config
-airlock sandboxes config k3x7q2ma     # Show specific sandbox config
+airlock config k3x7q2ma               # Show config of a sandbox, by id
 airlock config > stored.toml          # Export current sandbox config to file
 airlock config --resolved             # Show fully resolved sandbox config
 airlock config --format json          # Show config in JSON format
@@ -96,37 +100,37 @@ airlock config --format json          # Show config in JSON format
 ## Stopping sandbox
 
 A sandbox stops by itself when its last command, shell or ACP session
-ends. To stop it right away, use `airlock stop`. This is useful, for
+ends. To stop it right away, use `airlock stop`. To stop any sandbox by its
+id, use `airlock stop <id>`. This is useful, for
 example, when an editor is connected and you want to apply config
 changes: run `airlock stop` and then `airlock start`. The editor
 usually reconnects its session.
 
 ```bash
 airlock stop
+airlock stop k3x7q2ma   # Stop a sandbox by id (see `airlock ls`)
 ```
 
 ## Removing sandbox
 
-The `airlock remove` command (alias `airlock rm`) removes the sandbox of
-the current project. It is a shortcut for `airlock sandboxes remove` without
-an id. This removes the disk image, the CA certificate,
-the install records, the local project config and the other runtime
-state:
+The `airlock rm` command removes the sandbox of the current project.
+This removes the disk image, the CA certificate, the install records,
+the local project config and the other runtime state:
 
 ```bash
-airlock remove
+airlock rm
 ```
 
-The `airlock sandboxes remove` command (alias `airlock sandboxes rm`) removes
-any sandbox in the data directory by its id (see `airlock sandboxes list`).
-Use it for the sandbox of a project directory that no longer exists:
+With one or more ids, `airlock rm` removes those sandboxes from the data
+directory (see `airlock ls`). Use it for the sandbox of a project
+directory that no longer exists:
 
 ```bash
-airlock sandboxes remove k3x7q2ma
-airlock sandboxes remove k3x7q2ma x5bq7d2c   # Remove more than one
+airlock rm k3x7q2ma
+airlock rm k3x7q2ma x5bq7d2c   # Remove more than one
 ```
 
-Both commands ask you to confirm before they remove anything. To skip the
+The command asks you to confirm before it removes each sandbox. To skip the
 confirmation prompt (for example in scripts), pass `--force`. airlock
 does not remove a sandbox that is running or booting, so stop it first.
 

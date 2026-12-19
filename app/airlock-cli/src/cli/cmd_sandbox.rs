@@ -1,23 +1,17 @@
-//! The `airlock sandboxes` command.
+//! The deprecated `airlock sandboxes` command (alias `sandbox`).
 //!
-//! Lists the sandboxes in the airlock data directory, shows the details and
-//! the config of one sandbox, and removes sandboxes. Without an id, `info`
-//! and `remove` use the sandbox of the current directory, as `airlock info`
-//! and `airlock rm` do.
-
-use std::ffi::OsStr;
+//! Keeps the old subcommands for scripts. Each subcommand prints a
+//! deprecation warning and then runs the top-level command that replaces
+//! it: `ls`, `info`, `config` or `rm`.
 
 use clap::{Args, Subcommand};
-use clap_complete::ArgValueCandidates;
 
-use super::cmd_completions;
 use super::cmd_config::{self, ConfigArgs};
-use super::cmd_info::{self, Details};
+use super::cmd_info::{self, InfoArgs};
+use super::cmd_ls::{self, LsArgs};
 use super::cmd_rm::{self, RmArgs};
-use crate::cli::prompt::choose;
 use crate::context::Context;
-use crate::util::verified_path::VerifiedPath;
-use crate::{cli, messages, oci, sandbox};
+use crate::{cli, messages};
 
 /// CLI arguments for `airlock sandboxes`.
 #[derive(Args, Debug)]
@@ -26,169 +20,42 @@ pub struct SandboxArgs {
     cmd: SandboxCmd,
 }
 
-/// Subcommands of `airlock sandboxes`.
+/// Subcommands of `airlock sandboxes`. Each one has the arguments of the
+/// top-level command that replaces it.
 #[derive(Subcommand, Debug)]
 enum SandboxCmd {
-    /// List the sandboxes in the airlock data directory
+    /// Deprecated: use `airlock ls`
     #[command(alias = "ls")]
-    List,
-    /// Show the details of a sandbox (default: the sandbox of the current directory)
-    Info {
-        /// Sandbox id (see `airlock sandboxes list`)
-        #[arg(add = ArgValueCandidates::new(cmd_completions::sandbox_ids))]
-        id: Option<String>,
-        /// Print the details as JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Print the config of a sandbox (see `airlock config`)
-    Config {
-        /// Sandbox id (see `airlock sandboxes list`)
-        #[arg(add = ArgValueCandidates::new(cmd_completions::sandbox_ids))]
-        id: String,
-        #[command(flatten)]
-        args: ConfigArgs,
-    },
-    /// Remove sandboxes from the airlock data directory (default: the sandbox of the current directory)
+    List(LsArgs),
+    /// Deprecated: use `airlock info`
+    Info(InfoArgs),
+    /// Deprecated: use `airlock config`
+    Config(ConfigArgs),
+    /// Deprecated: use `airlock rm`
     #[command(alias = "rm")]
-    Remove {
-        /// Sandbox ids (see `airlock sandboxes list`)
-        #[arg(add = ArgValueCandidates::new(cmd_completions::sandbox_ids))]
-        ids: Vec<String>,
-        /// Do not ask for confirmation
-        #[arg(short = 'f', long)]
-        force: bool,
-    },
+    Remove(RmArgs),
 }
 
 /// Entry point for `airlock sandboxes`.
 /// Returns:
-///   Process exit code: 0 on success or abort, 1 on error.
+///   Process exit code of the top-level command that replaces the
+///   subcommand.
 pub async fn main(args: SandboxArgs, context: &Context) -> i32 {
-    let result = match args.cmd {
-        SandboxCmd::List => list(context).await,
-        SandboxCmd::Info { id, json } => {
-            Ok(cmd_info::run(context.clone(), id.as_deref(), json).await)
-        }
-        SandboxCmd::Config { id, args } => Ok(cmd_config::run(context, Some(&id), &args).await),
-        SandboxCmd::Remove { ids, force } if ids.is_empty() => {
-            Ok(cmd_rm::main(&RmArgs { force }, context).await)
-        }
-        SandboxCmd::Remove { ids, force } => remove(context, &ids, force).await,
+    let new_cmd = match args.cmd {
+        SandboxCmd::List(_) => "ls",
+        SandboxCmd::Info(_) => "info",
+        SandboxCmd::Config(_) => "config",
+        SandboxCmd::Remove(_) => "rm",
     };
-    match result {
-        Ok(code) => code,
-        Err(e) => {
-            cli::error!("{e:#}");
-            1
-        }
-    }
-}
-
-/// Print the table of the registered sandboxes.
-async fn list(context: &Context) -> anyhow::Result<i32> {
-    let sandboxes = sandbox::list(context).await?;
-    if sandboxes.is_empty() {
-        cli::log!(
-            "{}",
-            messages::cli::no_sandboxes_in(context.data.sandboxes.given().display())
-        );
-        return Ok(0);
-    }
-    let mut rows = Vec::new();
-    for sandbox in sandboxes {
-        let details = Details::read(&sandbox);
-        let mut project = details.project.clone();
-        // A path through a symlink below the trusted roots does not count.
-        let is_dir = sandbox.project().is_ok_and(VerifiedPath::is_dir);
-        if !is_dir {
-            project.push_str(messages::cli::PROJECT_MISSING_SUFFIX);
-        }
-        rows.push([
-            details.id.clone(),
-            details.status.text().to_string(),
-            details
-                .last_run
-                .map_or_else(|| messages::cli::NEVER.to_string(), sandbox::time_ago),
-            details
-                .disk_used
-                .map_or_else(String::new, cli::format_bytes),
-            project,
-        ]);
-    }
-    let header = messages::cli::SANDBOX_LIST_HEADER;
-    let widths: Vec<usize> = (0..header.len() - 1)
-        .map(|i| {
-            rows.iter()
-                .map(|row| row[i].chars().count())
-                .chain([header[i].len()])
-                .max()
-                .unwrap_or(0)
-        })
-        .collect();
-    let print_row = |cells: [&str; 5]| {
-        let [a, b, c, d, project] = cells;
-        let [wa, wb, wc, wd] = [widths[0], widths[1], widths[2], widths[3]];
-        println!("{a:<wa$}  {b:<wb$}  {c:<wc$}  {d:<wd$}  {project}");
-    };
-    print_row(header);
-    for row in &rows {
-        print_row(row.each_ref().map(String::as_str));
-    }
-    Ok(0)
-}
-
-/// Remove the registered sandboxes `ids`, each after a confirmation (unless
-/// `force`). Then remove the images that no sandbox uses.
-/// Returns:
-///   Exit code 1 if a sandbox was not removed because of an error.
-async fn remove(context: &Context, ids: &[String], force: bool) -> anyhow::Result<i32> {
-    let mut code = 0;
-    let mut removed = false;
-    for id in ids {
-        match remove_one(context, id, force).await {
-            Ok(true) => removed = true,
-            Ok(false) => {}
-            Err(e) => {
-                cli::error!("{e:#}");
-                code = 1;
-            }
-        }
-    }
-    if removed {
-        oci::gc_sweep(&context.db, &context.data).await;
-    }
-    Ok(code)
-}
-
-/// Remove the registered sandbox `id` after a confirmation (unless
-/// `force`).
-/// Returns:
-///   `true` if the sandbox was removed, `false` if the user aborted.
-async fn remove_one(context: &Context, id: &str, force: bool) -> anyhow::Result<bool> {
-    let sandbox = sandbox::get(context, id).await?;
-    // Fail before the question. The removal checks again under the lock.
-    anyhow::ensure!(
-        !sandbox.is_running(),
-        messages::cli::sandbox_id_running_stop_first(id)
+    cli::log!(
+        "{} {}",
+        cli::yellow("!"),
+        messages::cli::sandboxes_deprecated(new_cmd)
     );
-    if !force && !confirm(id, sandbox.path()) {
-        cli::error!("{}", messages::cli::aborted_id(id));
-        return Ok(false);
+    match args.cmd {
+        SandboxCmd::List(args) => cmd_ls::main(&args, context).await,
+        SandboxCmd::Info(args) => cmd_info::main(&args, context.clone()).await,
+        SandboxCmd::Config(args) => cmd_config::main(&args, context).await,
+        SandboxCmd::Remove(args) => cmd_rm::main(&args, context).await,
     }
-    sandbox.remove(context).await?;
-    cli::log!("{}", messages::cli::sandbox_id_removed(id));
-    Ok(true)
-}
-
-/// Ask to confirm the removal of the sandbox `id` of `project`.
-/// Returns:
-///   True if confirmed. Abort, Esc, no terminal or a failed prompt is "no".
-fn confirm(id: &str, project: &OsStr) -> bool {
-    let title = messages::cli::remove_sandbox_id_title(id);
-    let note = messages::cli::project_note(project.display());
-    matches!(
-        choose::confirm(&title, &[&note], messages::cli::REMOVE_SANDBOX_YES),
-        Ok(true)
-    )
 }

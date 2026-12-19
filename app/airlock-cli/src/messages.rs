@@ -587,19 +587,25 @@ pub mod cli {
         format!("Aborted ({id}).")
     }
 
-    /// Status after `sandboxes remove` removes a sandbox.
+    /// Status after `rm` removes a sandbox by its id.
     pub fn sandbox_id_removed(id: impl Display) -> String {
         format!("Sandbox {id} removed")
     }
 
-    /// Title of the confirmation prompt of `sandboxes remove`.
+    /// Title of the confirmation prompt of `rm` with an id.
     pub fn remove_sandbox_id_title(id: impl Display) -> String {
         format!("Remove sandbox {id}?")
     }
 
-    /// Note of the confirmation prompt of `sandboxes remove`.
+    /// Note of the confirmation prompt of `rm` with an id.
     pub fn project_note(project: impl Display) -> String {
         format!("Project: {project}")
+    }
+
+    /// Warning when the user runs the deprecated `airlock sandboxes`
+    /// command. `cmd` is the top-level command to use.
+    pub fn sandboxes_deprecated(cmd: impl Display) -> String {
+        format!("`airlock sandboxes` is deprecated, use `airlock {cmd}` instead")
     }
 
     /// Error when `info` cannot read the config.
@@ -825,7 +831,7 @@ pub mod cli {
 
     /// Error when no sandbox has this id.
     pub fn no_sandbox_with_id(id: impl Display) -> String {
-        format!("no sandbox {id} (see `airlock sandboxes list`)")
+        format!("no sandbox {id} (see `airlock ls`)")
     }
 
     /// Line of the help status section when KVM access works.
@@ -854,8 +860,8 @@ pub mod cli {
     /// Title of the help section for the commands of the current project.
     pub const HELP_SANDBOX_TITLE: &str = "Sandbox";
 
-    /// Title of the help section for the commands that manage all sandboxes,
-    /// templates and secrets.
+    /// Title of the help section for the commands that manage templates and
+    /// secrets.
     pub const HELP_MANAGEMENT_TITLE: &str = "Management";
 
     /// Title of the help section for the miscellaneous commands.

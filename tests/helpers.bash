@@ -213,7 +213,7 @@ cache_test_image() {
 # on Linux.
 make_box() {
     has_kvm_or_not_linux || skip "no KVM access"
-    run_airlock sandboxes info --json
+    run_airlock info --json
     if [[ "$status" -ne 0 ]]; then
         local saved=""
         if [[ -e airlock.toml ]]; then
@@ -235,7 +235,7 @@ target = \"/stop\""
         if [[ -n "$saved" ]]; then
             mv "$saved" airlock.toml
         fi
-        run_airlock sandboxes info --json
+        run_airlock info --json
         assert_success || return 1
         BOX_DIR="$(sed -n 's/^ *"dir": "\(.*\)",$/\1/p' <<<"$output")"
         [[ -d "$BOX_DIR" ]] || return 1

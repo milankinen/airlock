@@ -41,7 +41,7 @@ setup_file() {
 
 # The sandbox directory of the current project.
 sandbox_dir() {
-    run_airlock sandboxes info --json
+    run_airlock info --json
     sed -n 's/^  "dir": "\(.*\)",$/\1/p' <<<"$output"
 }
 

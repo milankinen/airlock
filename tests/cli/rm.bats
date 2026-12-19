@@ -48,7 +48,7 @@ setup() {
 #   1. Make a sandbox with a disk
 #   2. Add files to the project .airlock directory and to ~/.airlock
 #   3. Run rm -f
-#   4. Check that the sandbox is gone and that `sandboxes list` is empty
+#   4. Check that the sandbox is gone and that `airlock ls` is empty
 #   5. Check that all the files stay
 #   6. Run rm -f again and check that there is no sandbox to remove
 @test "rm removes sandbox and keeps project and user files" {
@@ -62,7 +62,7 @@ setup() {
     assert_success
     assert_output_contains "Sandbox removed"
     [[ ! -e "$BOX_DIR" ]]
-    run_airlock sandboxes list
+    run_airlock ls
     assert_output_contains "No sandboxes in"
     [[ -f airlock.toml && -f .airlock/notes.txt ]]
     [[ -f "$TEST_TEMP_DIR/.airlock/claude/settings.json" && -f "$TEST_TEMP_DIR/.airlock/vault.json" ]]

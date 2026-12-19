@@ -14,7 +14,10 @@ use crate::test_cfg::sandboxes::stopped_sandbox_dir;
 use crate::test_cfg::{TempDir, block_on_local, eventually, temp_dir, test_context};
 use crate::vault::{Vault, VaultStorageType};
 
-const FORCE: RmArgs = RmArgs { force: true };
+const FORCE: RmArgs = RmArgs {
+    ids: Vec::new(),
+    force: true,
+};
 
 /// The process context of the temp home. Its data directory is `data` in the
 /// home, so it shares the image cache with the sandboxes.

@@ -73,11 +73,11 @@ image = "project:1"'
     assert_output_contains "no config of a last run for $PWD — run \`airlock start\` first"
 }
 
-# Test that sandboxes config fails for an id that does not exist.
-#   1. Run sandboxes config with an unknown id
+# Test that config fails for an id that does not exist.
+#   1. Run config with an unknown id
 #   2. Check exit code 1 and the error message
-@test "sandboxes config with unknown id fails" {
-    run_airlock sandboxes config nosuchid
+@test "config with unknown id fails" {
+    run_airlock config nosuchid
     assert_failure 1
     assert_output_contains "cannot export config:"
 }

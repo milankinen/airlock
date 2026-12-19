@@ -76,7 +76,7 @@ make_template() {
     make_box
     local id="${BOX_DIR##*/}"
 
-    AIRLOCK_COMPLETE=fish run_airlock -- airlock sandboxes info ""
+    AIRLOCK_COMPLETE=fish run_airlock -- airlock info ""
     assert_success
     assert_output_contains "$id"$'\t'"$PWD"
 }

@@ -41,8 +41,8 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use tokio::task::LocalSet;
 
 use crate::cli::{
-    cmd_acp, cmd_completions, cmd_config, cmd_exec, cmd_info, cmd_internal, cmd_network, cmd_rm,
-    cmd_sandbox, cmd_secret, cmd_self_update, cmd_start, cmd_stop, cmd_templates,
+    cmd_acp, cmd_completions, cmd_config, cmd_exec, cmd_info, cmd_internal, cmd_ls, cmd_network,
+    cmd_rm, cmd_sandbox, cmd_secret, cmd_self_update, cmd_start, cmd_stop, cmd_templates,
 };
 use crate::context::Context;
 use crate::settings::Settings;
@@ -171,6 +171,13 @@ async fn main() {
                     }
                     Ok(cli::cmd_rm::main(args, &context).await)
                 }
+                Command::Ls(ref args) => {
+                    if !extra_args.is_empty() {
+                        cli::error!("{}", messages::app::DASH_ARGS_ONLY_WITH_START);
+                        std::process::exit(2);
+                    }
+                    Ok(cli::cmd_ls::main(args, &context).await)
+                }
                 Command::Config(ref args) => {
                     if !extra_args.is_empty() {
                         cli::error!("{}", messages::app::DASH_ARGS_ONLY_WITH_START);
@@ -285,28 +292,31 @@ struct GlobalArgs {
 enum Command {
     /// Start the sandbox VM for the current project directory
     Start(cmd_start::StartArgs),
-    /// Stop the sandbox of the current project and end its sessions
+    /// Stop a sandbox and end its sessions (default: the sandbox of the current project)
     Stop(cmd_stop::StopArgs),
-    /// Remove the sandbox of the current project
-    #[command(alias = "rm")]
+    /// Remove sandboxes (default: the sandbox of the current project)
+    #[command(name = "rm", alias = "remove")]
     Remove(cmd_rm::RmArgs),
+    /// List the sandboxes in the airlock data directory
+    #[command(name = "ls", alias = "list")]
+    Ls(cmd_ls::LsArgs),
     /// Execute a command in the sandbox VM (starts the sandbox if it does not run)
     #[command(alias = "x")]
     Exec(cmd_exec::ExecArgs),
     /// Run an ACP agent for an editor in the sandbox of the editor project
     Acp(cmd_acp::AcpArgs),
-    /// Show the sandbox of the current project
+    /// Show the details of a sandbox (default: the sandbox of the current project)
     #[command(alias = "show")]
     Info(cmd_info::InfoArgs),
-    /// Print the config of the current project
+    /// Print the config of a sandbox (default: the config of the current project)
     Config(cmd_config::ConfigArgs),
     /// Add port forwards to the running sandbox
     Network(cmd_network::NetworkArgs),
     /// Manage secrets stored in the system keyring
     #[command(alias = "secret")]
     Secrets(cmd_secret::SecretArgs),
-    /// List, inspect and remove sandboxes
-    #[command(alias = "sandbox")]
+    /// Deprecated: use `ls`, `info`, `config` and `rm`
+    #[command(alias = "sandbox", hide = true)]
     Sandboxes(cmd_sandbox::SandboxArgs),
     /// Create, list, inspect and remove sandbox templates
     #[command(alias = "template")]

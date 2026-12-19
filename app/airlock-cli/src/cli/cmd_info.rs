@@ -2,13 +2,14 @@
 //!
 //! Prints the details of a sandbox: status, disk, config, packs and network
 //! services. Without an id, it is the sandbox of the current directory.
-//! `airlock sandboxes info` gives the same output for any sandbox.
 
 use std::collections::BTreeMap;
 
 use clap::Args;
+use clap_complete::ArgValueCandidates;
 use serde::Serialize;
 
+use super::cmd_completions;
 use crate::config::ResolvedConfig;
 use crate::config::config_values::RuleEnabled;
 use crate::context::Context;
@@ -25,16 +26,12 @@ use crate::{cli, config, messages, packs, sandbox};
 /// CLI arguments for `airlock info`.
 #[derive(Args, Debug)]
 pub struct InfoArgs {
+    /// Sandbox id (see `airlock ls`). Default: the sandbox of the current project
+    #[arg(add = ArgValueCandidates::new(cmd_completions::sandbox_ids))]
+    pub id: Option<String>,
     /// Print the sandbox details as JSON
     #[arg(long)]
     pub json: bool,
-}
-
-/// Print the details of the sandbox of the current directory (see [`run`]).
-/// Returns:
-///   Process exit code: 0 on success, 2 on a config error, 1 on other errors.
-pub async fn main(args: &InfoArgs, context: Context) -> i32 {
-    run(context, None, args.json).await
 }
 
 /// Print the details of the sandbox `id`, or of the sandbox of the current
@@ -43,9 +40,10 @@ pub async fn main(args: &InfoArgs, context: Context) -> i32 {
 /// only the sandbox.
 /// Returns:
 ///   Process exit code: 0 on success, 2 on a config error, 1 on other errors.
-pub(super) async fn run(context: Context, id: Option<&str>, json: bool) -> i32 {
+pub async fn main(args: &InfoArgs, context: Context) -> i32 {
+    let (id, json) = (args.id.as_deref(), args.json);
     // A registered project path that fails the check (for example a symlink
-    // in it) shows as text, like in `sandboxes ls`.
+    // in it) shows as text, like in `airlock ls`.
     if let Some(id) = id
         && let Ok(sandbox) = sandbox::get(&context, id).await
         && sandbox.project().is_err()

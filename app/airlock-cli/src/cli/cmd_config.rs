@@ -3,11 +3,13 @@
 //! Prints the config of a project, so that the user can save it to a file.
 //! By default it is the project config: the project files and the local
 //! project config, without the user files. With `--resolved` it is the
-//! final config of the last run, after all files and packs merge.
-//! `airlock sandboxes config` gives the same output for any sandbox.
+//! final config of the last run, after all files and packs merge. With an
+//! id, it is the config of that sandbox.
 
 use clap::Args;
+use clap_complete::ArgValueCandidates;
 
+use super::cmd_completions;
 use super::cmd_info::find;
 use crate::config::export::{self, Format};
 use crate::context::Context;
@@ -18,6 +20,9 @@ use crate::{cli, config, messages, packs};
 /// CLI arguments for `airlock config`.
 #[derive(Args, Debug)]
 pub struct ConfigArgs {
+    /// Sandbox id (see `airlock ls`). Default: the sandbox of the current project
+    #[arg(add = ArgValueCandidates::new(cmd_completions::sandbox_ids))]
+    pub id: Option<String>,
     /// Print the resolved config of the last run, with the user files and packs merged in
     #[arg(long)]
     pub resolved: bool,
@@ -26,20 +31,13 @@ pub struct ConfigArgs {
     pub format: Format,
 }
 
-/// Print the config of the project of the current directory (see [`run`]).
-/// Returns:
-///   Process exit code: 0 on success, 1 on error.
-pub async fn main(args: &ConfigArgs, context: &Context) -> i32 {
-    run(context, None, args).await
-}
-
 /// Print the config of the sandbox `id`, or of the project of the current
 /// directory, to stdout. Errors and warnings go to stderr. A project
 /// without a config gives a warning and an empty document.
 /// Returns:
 ///   Process exit code: 0 on success, 1 on error.
-pub(super) async fn run(context: &Context, id: Option<&str>, args: &ConfigArgs) -> i32 {
-    let text = document(context, id, args.resolved)
+pub async fn main(args: &ConfigArgs, context: &Context) -> i32 {
+    let text = document(context, args.id.as_deref(), args.resolved)
         .await
         .and_then(|document| export::render(&document, args.format));
     match text {
@@ -54,7 +52,7 @@ pub(super) async fn run(context: &Context, id: Option<&str>, args: &ConfigArgs) 
     }
 }
 
-/// Get the config document to print (see [`run`]).
+/// Get the config document to print (see [`main`]).
 async fn document(
     context: &Context,
     id: Option<&str>,

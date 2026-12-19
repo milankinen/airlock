@@ -143,7 +143,7 @@ kill_bg() {
 # Set $BOX_DIR to the sandbox directory of the current project. The
 # sandbox must exist.
 find_box_dir() {
-    run_airlock sandboxes info --json
+    run_airlock info --json
     assert_success || return 1
     BOX_DIR="$(sed -n 's/^ *"dir": "\(.*\)",$/\1/p' <<<"$output")"
     [[ -d "$BOX_DIR" ]]
