@@ -95,6 +95,30 @@ fn paste_is_bracketed_only_while_guest_enables_bracketed_paste() {
     assert_eq!(tui.sent_bytes(), b"c");
 }
 
+/// Test that a bracketed paste mode change counts also when the sequence is
+/// split between output chunks. Claude Code sends the sequence one time only.
+///   1. Send the enable sequence in two chunks, for each split point
+///   2. Paste and check the markers
+///   3. Send the disable sequence one byte at a time
+///   4. Paste and check that the text has no markers
+#[test]
+fn bracketed_paste_mode_split_across_chunks_takes_effect() {
+    let enable = b"\x1b[?2004h";
+    for split in 0..=enable.len() {
+        let mut tui = Tui::new();
+        tui.output(&enable[..split]);
+        tui.output(&enable[split..]);
+        tui.paste("a");
+        assert_eq!(tui.sent_bytes(), b"\x1b[200~a\x1b[201~", "split at {split}");
+
+        for byte in b"\x1b[?2004l" {
+            tui.output(&[*byte]);
+        }
+        tui.paste("b");
+        assert_eq!(tui.sent_bytes(), b"b", "split at {split}");
+    }
+}
+
 /// Test that a paste on the Monitor tab does not go to the sandbox. Text that
 /// the user pastes there must not run as a command.
 ///   1. Open the Monitor tab

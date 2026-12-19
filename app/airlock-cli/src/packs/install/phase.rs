@@ -66,6 +66,7 @@ pub fn boot_options(log_level: LogLevel, vmm: &'static dyn VmmBackend) -> BootOp
         quiet: true,
         project_share: false,
         vmm,
+        file_drop: false,
     }
 }
 

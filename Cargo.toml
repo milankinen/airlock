@@ -145,6 +145,9 @@ schemars = "1"
 # Host desktop notifications
 notify-rust = { version = "4.18", default-features = false, features = ["z"] }
 
+# Glob matching
+wax = { version = "0.7", default-features = false }
+
 # Testing
 axum = "0.8"
 tempfile = "3"

@@ -145,6 +145,7 @@ mod tests {
             packs: crate::settings::PackSettings::default(),
             vmm: crate::settings::Vmm::HOST_DEFAULT,
             approvals: crate::settings::ApprovalSettings::default(),
+            terminal: crate::settings::TerminalSettings::default(),
         };
         let Err(e) = HostRuntime::new(true, &settings) else {
             panic!("bad keys must be rejected");

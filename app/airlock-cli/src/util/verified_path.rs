@@ -23,6 +23,8 @@ use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, Metadata, OpenOptions, Permissions, ReadDir};
 use std::hash::{Hash, Hasher};
 use std::io::Read as _;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 use std::{fmt, io};
@@ -459,6 +461,46 @@ impl VerifiedPath {
     /// Open the file for reading.
     pub(crate) fn open(&self) -> io::Result<File> {
         File::open(self.to_path()?)
+    }
+
+    /// Open for reading without a symlink follow, even if a directory
+    /// changes during the open. A FIFO does not block.
+    /// Returns:
+    ///   The open file and the device and inode of each opened component,
+    ///   including the root. Callers can check aliases against these IDs.
+    pub(crate) fn open_with_ancestors(&self) -> io::Result<(File, Vec<Id>)> {
+        let path = self.to_path()?;
+        let mut file = File::open("/")?;
+        let metadata = file.metadata()?;
+        let mut ids = vec![(metadata.dev(), metadata.ino())];
+        let components: Vec<_> = path.components().collect();
+        for (index, component) in components.iter().enumerate() {
+            let Component::Normal(name) = component else {
+                if matches!(component, Component::RootDir | Component::CurDir) {
+                    continue;
+                }
+                return Err(io::ErrorKind::InvalidInput.into());
+            };
+            let name = std::ffi::CString::new(name.as_bytes())?;
+            let is_dir = index + 1 < components.len();
+            // A FIFO must not block before the regular-file check.
+            let flags = libc::O_RDONLY
+                | libc::O_CLOEXEC
+                | libc::O_NOFOLLOW
+                | libc::O_NONBLOCK
+                | if is_dir { libc::O_DIRECTORY } else { 0 };
+            // SAFETY: the directory descriptor and the NUL-terminated name
+            // stay alive during openat.
+            let fd = unsafe { libc::openat(file.as_raw_fd(), name.as_ptr(), flags) };
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: openat returned a new descriptor that nothing else owns.
+            file = unsafe { File::from_raw_fd(fd) };
+            let metadata = file.metadata()?;
+            ids.push((metadata.dev(), metadata.ino()));
+        }
+        Ok((file, ids))
     }
 
     /// Create a new file and open it for writing. Error if the name exists.

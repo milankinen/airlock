@@ -7,6 +7,7 @@
 
 mod acp;
 mod approval;
+mod attachments;
 mod cache;
 pub(crate) mod cli;
 mod config;

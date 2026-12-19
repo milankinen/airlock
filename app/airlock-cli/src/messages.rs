@@ -317,6 +317,71 @@ pub mod app {
     }
 }
 
+pub mod attachments {
+    //! Texts for files that the user drops into a sandbox terminal.
+
+    use std::fmt::Display;
+
+    /// Error for a home path that a glob cannot represent.
+    pub const HOME_NOT_UTF8: &str = "home directory path is not valid UTF-8";
+    /// Error when the copy count exceeds the run limit.
+    pub const COUNT_LIMIT: &str = "file drop count limit reached";
+    /// Error when the copy size exceeds the run limit.
+    pub const SIZE_LIMIT: &str = "file drop size limit reached";
+    /// Error for an import after the sandbox stops.
+    pub const CLOSED: &str = "the file drop store of the sandbox is closed";
+    /// Error when a source changes during its copy.
+    pub const FILE_CHANGED: &str = "the dropped file changed during the copy, drop it again";
+    /// Error for a dropped path with a parent component.
+    pub const PARENT_PATH: &str = "a path with `..` is not a dropped file";
+    /// Context for a path resolution error.
+    pub const RESOLVE_PATH: &str = "resolve the dropped path";
+    /// Context for an open error.
+    pub const OPEN_FILE: &str = "open the dropped file";
+    /// Error for a host path that the sandbox must not read.
+    pub const MASKED: &str = "the path is masked from the sandbox";
+    /// Error for a directory, device or other special file.
+    pub const REGULAR_FILE: &str = "only regular files can be dropped";
+    /// Error for a guest path that a mask hides.
+    pub const MAPPED_MASKED: &str = "the mapped path is masked from the sandbox";
+    /// Error for a source outside the allowlist.
+    pub const NOT_ALLOWED: &str = "the path does not match terminal.file_drop.allow";
+    /// Error for a hidden source when hidden files are refused.
+    pub const HIDDEN: &str = "the path is hidden and terminal.file_drop.allow_hidden is off";
+    /// Error for a source over the per-file limit.
+    pub const FILE_TOO_LARGE: &str = "the file is larger than terminal.file_drop.max_file_size";
+
+    /// Error for an allowlist pattern that is not absolute.
+    pub fn pattern_not_absolute(pattern: &str) -> String {
+        format!("terminal.file_drop.allow pattern is not absolute: {pattern}")
+    }
+
+    /// Context for a glob parse error.
+    pub fn pattern_invalid(pattern: &str) -> String {
+        format!("terminal.file_drop.allow pattern {pattern}")
+    }
+
+    /// Status when a sandbox cannot use file drops.
+    pub fn unavailable(err: impl Display) -> String {
+        format!("File drop unavailable: {err:#}")
+    }
+
+    /// Error when a writable mount contains the file store.
+    pub fn writable_store(source: impl Display) -> String {
+        format!("the writable mount {source} contains the sandbox directory")
+    }
+
+    /// Error when a mount target conflicts with the file share.
+    pub fn mount_conflict(target: &str, root: &str) -> String {
+        format!("the mount target {target} conflicts with {root}")
+    }
+
+    /// Error when a mask or cache covers the file share.
+    pub fn overlay_conflict(target: &str, root: &str) -> String {
+        format!("the mask or cache target {target} conflicts with {root}")
+    }
+}
+
 pub mod cli {
     //! Texts of the `cli` area.
 

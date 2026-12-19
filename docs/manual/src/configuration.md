@@ -42,6 +42,7 @@ available:
 | `vmm`                      | VM backend: `"apple-virt"` (default on macOS), `"cloud-hypervisor"` (default on Linux) or `"libkrun"`. The start stops with an error if the host cannot run the backend | [Virtualization](./technical/virtualization.md) |
 | `security.insecure_mounts` | Allow mounts that expose the home directory     | [Mounts](./configuration/mounts.md#mounts-that-expose-the-home-directory) |
 | `vault.storage`            | Storage backend of the secret vault             | [Secrets](./secrets.md#choosing-a-storage-backend) |
+| `[terminal.file_drop]`     | Files that a drop can copy into the sandbox     | [File attachments](./usage/file-attachments.md#settings) |
 | `[monitor]`                | Monitor buffers and key bindings                | [Monitor dashboard](./usage/monitor.md#personal-settings) |
 | `approvals.dialogs`        | Where airlock asks for your approval: `"system"` (default), `"monitor"` or `"none"` | [Approval dialogs](./technical/approvals.md#the-approvalsdialogs-setting) |
 | `packs.dirs`               | User pack directories. `~` is the home directory. Default `["~/.airlock/packs"]` | [Pack sources](./packs.md#pack-sources) |

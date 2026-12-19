@@ -84,6 +84,7 @@ pub async fn run_hosted(
             quiet: options.quiet,
             project_share: true,
             vmm: options.vmm,
+            file_drop: true,
         },
         approver,
         options.notices.clone(),

@@ -82,6 +82,7 @@ toml_edit = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 url = { workspace = true }
+wax = { workspace = true }
 
 [dev-dependencies]
 airlock-test-utils = { workspace = true, features = ["http", "rpc", "tls"] }

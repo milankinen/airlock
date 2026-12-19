@@ -26,6 +26,7 @@ use self::backend::VmHandle;
 pub use self::backend::{IdMap, VmmBackend, load_backend};
 #[cfg(target_os = "linux")]
 pub use self::kvm_status::{KvmStatus, kvm_status, require_kvm};
+use crate::attachments::Imports;
 use crate::cli::LogLevel;
 use crate::data_dir::DataDir;
 use crate::oci::OciImage;
@@ -64,6 +65,9 @@ pub struct VmInstance {
     pub gid: u32,
     /// Id maps of the image layers and the other shares. `None`: no maps.
     pub id_map: Option<(IdMap, IdMap)>,
+    /// Store of the files that the user drops into a sandbox terminal.
+    /// `None` if file drops are off.
+    pub imports: Option<Imports>,
 }
 
 impl VmInstance {
@@ -76,7 +80,13 @@ impl VmInstance {
         if let Some(handle) = self.sync_handle.take() {
             handle.shutdown().await;
         }
-        self.vm_handle.stop().await
+        let stopped = self.vm_handle.stop().await;
+        // Remove the file drop copies after the stop, so that the share does
+        // not go away while the VM uses it.
+        if let Some(imports) = self.imports.take() {
+            let _ = tokio::task::spawn_blocking(move || imports.close()).await;
+        }
+        stopped
     }
 
     /// Open a vsock connection to the given guest port. Tries again every
@@ -148,14 +158,20 @@ pub async fn start(
     let sandbox_dir = project.sandbox_dir.clone();
     let overlay_dir = sandbox_dir.join("overlay")?;
 
-    let mounts = assemble_mounts(project, container_home, opts.project_share)?;
-    let shares = prepare_shares(&project.context.data, &mounts, &overlay_dir)?;
+    let mut mounts = assemble_mounts(project, container_home, opts.project_share)?;
     let (disk_image, caches) = disk::prepare(
         &sandbox_dir,
         &project.config.disk,
         container_home,
         &project.host_cwd.to_string(),
     )?;
+    // The file drop share is a mount, so the guest mounts it like the others.
+    let imports = if opts.file_drop {
+        Imports::prepare(project, &mut mounts, &caches)?
+    } else {
+        None
+    };
+    let shares = prepare_shares(&project.context.data, &mounts, &overlay_dir)?;
     let cwd = if opts.project_share {
         project.guest_cwd.clone()
     } else {
@@ -205,6 +221,7 @@ pub async fn start(
         uid: image.uid,
         gid: image.gid,
         id_map: backend.id_map(image.uid, image.gid),
+        imports,
     };
     // Wait until the in-VM supervisor listens. All later vsock connections
     // use the same retry loop.
