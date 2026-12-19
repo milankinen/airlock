@@ -235,7 +235,7 @@ impl Imports {
             .map(str::to_owned);
         match tokio::task::spawn_blocking(move || {
             if let Some(path) = literal {
-                match std::fs::symlink_metadata(path) {
+                match VerifiedPath::new_follow(&path, None).and_then(|p| p.symlink_metadata()) {
                     Ok(_) => bail!(messages::AMBIGUOUS_PATH),
                     Err(err)
                         if matches!(

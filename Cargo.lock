@@ -162,7 +162,6 @@ dependencies = [
  "airlock-test-utils",
  "anyhow",
  "capnp",
- "capnp-rpc",
  "crossterm",
  "libc",
  "ratatui",
