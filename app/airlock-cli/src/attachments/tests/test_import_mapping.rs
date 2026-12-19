@@ -80,3 +80,18 @@ fn hidden_file_in_mount_maps_to_sandbox_path() {
 
     assert_eq!(fx.imports.import(&[dotfile]).unwrap(), "/workspace/.env");
 }
+
+/// Safe-looking symlinks must not inject control bytes into terminal input.
+#[tokio::test]
+async fn mapped_symlink_targets_with_controls_are_refused() {
+    let fx = Fixture::new();
+    mount(&fx, &fx.root, "/workspace");
+    for (index, name) in ["a\nb", "a\x1b[201~b"].iter().enumerate() {
+        let target = put(&fx.root, name, b"image");
+        let link = fx.root.join(format!("link-{index}"));
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        let input = link.to_str().unwrap().as_bytes();
+        assert_eq!(fx.imports.rewrite(input.to_vec()).await, input);
+    }
+    assert_eq!(fx.published(), 0);
+}

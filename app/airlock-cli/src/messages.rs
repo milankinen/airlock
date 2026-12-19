@@ -344,6 +344,8 @@ pub mod attachments {
     pub const MASKED: &str = "the path is masked from the sandbox";
     /// Error for a directory, device or other special file.
     pub const REGULAR_FILE: &str = "only regular files can be dropped";
+    /// Error for a mapped path unsafe to send to the terminal.
+    pub const MAPPED_CONTROL: &str = "the sandbox path contains a control character";
     /// Error for a guest path that a mask hides.
     pub const MAPPED_MASKED: &str = "the mapped path is masked from the sandbox";
     /// Error for a source outside the allowlist.

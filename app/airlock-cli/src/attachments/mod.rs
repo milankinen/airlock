@@ -464,6 +464,10 @@ impl Store {
                 (!shadowed && !nested).then_some(target)
             });
             if let Some(mapped) = mapped {
+                // Symlink resolution can introduce controls absent from the paste.
+                if mapped.chars().any(char::is_control) {
+                    bail!(messages::MAPPED_CONTROL);
+                }
                 outputs.push(Some(quote_path(&mapped)));
                 continue;
             }
