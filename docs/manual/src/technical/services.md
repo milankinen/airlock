@@ -72,8 +72,10 @@ client ID and the real refresh token. Nothing from the guest body goes
 upstream. The upstream call runs in a separate task, so a dropped guest
 request does not lose rotated tokens.
 
-A revoke with a surrogate removes the sign-in for all sandboxes and
-revokes the real tokens upstream. A new sign-in replaces older sign-ins
+A revoke with a surrogate removes the sign-in for all sandboxes that
+hold the surrogate and revokes the real tokens upstream. The sandboxes
+with the same [pack share](../packs.md#pack-shares) hold the same
+surrogates. A new sign-in replaces older sign-ins
 with the same account, client and scopes.
 
 ## API hosts

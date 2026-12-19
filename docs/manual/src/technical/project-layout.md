@@ -30,7 +30,7 @@ The default is `~/Library/Application Support/airlock` on macOS and
   templates/
     <name>/                      # one sandbox template (see below)
     .build-<name>/               # build directory of a template (temporary)
-  share/all/packs/<pack>/        # host side of the pack mounts (local.<name>, project.<hash> for user and project packs)
+  share/<share>/packs/<pack>/    # host side of the pack mounts, by pack share (default all; local.<name>, project.<hash> for user and project packs)
   pack-approvals.json            # approved config.lua scripts of user and project packs
   pack-env.key                   # key for the hashes of the pack setup values
   sock/<hash>.sock               # CLI socket when the default path is too long

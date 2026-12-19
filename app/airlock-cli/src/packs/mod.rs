@@ -250,6 +250,26 @@ pub enum PackSource {
     },
 }
 
+/// Name of the share that a pack uses if its entry sets no `share`. All
+/// sandboxes that use the pack with no `share` use the same pack directory.
+pub const DEFAULT_SHARE: &str = "all";
+
+/// Maximum length of a share name.
+const MAX_SHARE_LEN: usize = 64;
+
+/// Return true if `name` is a valid share name: 1 to 64 lowercase ASCII
+/// letters, digits, `-` or `_`. The first character is a letter or a digit.
+pub fn is_valid_share(name: &str) -> bool {
+    // Lowercase only: on a file system that ignores case, `Work` and `work`
+    // would be the same directory.
+    let mut chars = name.chars();
+    name.len() <= MAX_SHARE_LEN
+        && chars
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
 /// Make the text `<id> <version>` of a pack, or only `<id>` for a pack
 /// with no version. Listings show packs with this text.
 pub fn id_with_version(id: &str, version: Option<&str>) -> String {
@@ -390,6 +410,7 @@ impl Pack {
         ConfiguredPack {
             pack: self.clone(),
             args: filled,
+            share: None,
             setup_env: SetupEnv::default(),
             env_mac: None,
             env_key_macs: BTreeMap::new(),
@@ -514,6 +535,8 @@ pub struct ConfiguredPack {
     pack: Pack,
     /// One value for each arg of the version (defaults included), by key.
     args: BTreeMap<String, ArgValue>,
+    /// The `share` of the pack entry. `None` for [`DEFAULT_SHARE`].
+    share: Option<String>,
     /// Values that `config.lua` gives to the setup script. Empty until the
     /// config resolves.
     setup_env: SetupEnv,
@@ -539,6 +562,26 @@ impl ConfiguredPack {
     /// Values of all args (defaults included), by key.
     pub fn args(&self) -> &BTreeMap<String, ArgValue> {
         &self.args
+    }
+
+    /// Set the share of the pack directory (see
+    /// [`crate::cache::pack_mounts_dir`]).
+    /// Args:
+    ///  - `share`: A valid share name (see [`is_valid_share`]). `None` is
+    ///    the default share.
+    #[must_use]
+    pub fn with_share(mut self, share: Option<String>) -> Self {
+        debug_assert!(
+            share.as_deref().is_none_or(is_valid_share),
+            "the share name is valid"
+        );
+        self.share = share;
+        self
+    }
+
+    /// Get the name of the share of the pack directory.
+    pub fn share(&self) -> &str {
+        self.share.as_deref().unwrap_or(DEFAULT_SHARE)
     }
 
     /// Values that `config.lua` gives to the setup script. Empty if the
@@ -583,7 +626,7 @@ impl ConfiguredPack {
     /// where the `config.lua` of a pack runs.
     /// Args:
     ///  - `data_dir`: Airlock data directory, for the mount directory of the
-    ///    pack (see [`crate::cache::pack_mounts_dir`])
+    ///    pack in its share (see [`crate::cache::pack_mounts_dir`])
     ///  - `approved`: Proof that the user approved this pack (see
     ///    [`approval`])
     ///
@@ -610,13 +653,14 @@ impl ConfiguredPack {
             Some(PackConfig::Lua(source)) => {
                 let metadata = self.metadata();
                 // Create the pack directory before `config.lua` runs.
-                let directory = crate::cache::pack_mounts_dir(data_dir, &metadata.dir_name())
-                    .map_err(|e| {
-                        anyhow::anyhow!(crate::messages::packs::pack_failed(
-                            &metadata.id,
-                            format!("{e:#}")
-                        ))
-                    })?;
+                let directory =
+                    crate::cache::pack_mounts_dir(data_dir, self.share(), &metadata.dir_name())
+                        .map_err(|e| {
+                            anyhow::anyhow!(crate::messages::packs::pack_failed(
+                                &metadata.id,
+                                format!("{e:#}")
+                            ))
+                        })?;
                 lua_config::evaluate(metadata, source, &self.args, &directory)
             }
         }

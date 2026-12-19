@@ -204,7 +204,7 @@ nope = { version = 1 }' "invalid configuration" "packs.nope" "$file"
 
     assert_config_error info '[packs]
 codex = { version = 1, auth = "api-key" }' \
-        "\`packs.codex.auth\`: unknown key (known: version, enabled, args), put args in \`args\` (set in: $file)"
+        "\`packs.codex.auth\`: unknown key (known: version, enabled, share, args), put args in \`args\` (set in: $file)"
 
     assert_config_error info '[packs]
 python = { version = 1.5 }' \

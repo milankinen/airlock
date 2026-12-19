@@ -78,6 +78,7 @@ Each entry has these keys:
 | `version` | Pack version. A string or an integer, e.g. `"1"`. Required for built-in packs. Not allowed for user packs and project packs. |
 | `args`    | Pack options. Each pack page lists its args and defaults.    |
 | `enabled` | Set `false` to turn off a pack. Default `true`.              |
+| `share`   | Name of the [pack share](#pack-shares). Default `"all"`.     |
 
 The entries merge across the config files. For example, to turn off a
 pack for yourself only, write this in `airlock.local.toml`:
@@ -86,6 +87,33 @@ pack for yourself only, write this in `airlock.local.toml`:
 [packs]
 docker = { enabled = false }
 ```
+
+## Pack shares
+
+Some packs keep files in a host directory, for example the settings and
+the sign-in of an agent. The sandboxes that use a pack with the same
+share name use the same directory. The default share is `all`, so all
+sandboxes use the same agent sign-in.
+
+To use a different agent account in a project, set a share name in
+`airlock.local.toml`:
+
+```toml
+[packs]
+claude = { share = "work" }
+codex = { share = "work" }
+```
+
+- A share name has 1 to 64 lowercase letters, digits, `-` or `_`. The
+  first character is a letter or a digit.
+- The sandboxes of all projects with the share `work` use the same
+  sign-in. A sign-in or a logout in one of them does not change the
+  other shares.
+- Each share starts empty. Sign in again in the new share.
+- Sign in to one account in one share only. A new sign-in replaces the
+  sign-in of the same account. The other share then has no sign-in.
+- The share changes the host source of the pack mounts. airlock thus
+  shows a configuration change at the next start.
 
 ## Overriding pack configuration
 

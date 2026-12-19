@@ -16,7 +16,7 @@ optional `setup.sh`. The `[packs]` key of a pack is its id:
 | Project  | `./path` | `<project root>/<path>/`                               |
 
 Only built-in packs have versions. The host directories of the pack
-mounts (`<data>/share/all/packs/`) are `<name>`, `local.<name>` and
+mounts (`<data>/share/<share>/packs/`, `all` is the default share) are `<name>`, `local.<name>` and
 `project.<hash>`. The hash comes from the resolved project root and the
 path. airlock sorts packs by kind (distro, agent, tool, other), then by
 name.

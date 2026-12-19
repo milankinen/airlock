@@ -150,14 +150,31 @@ fn follow_last(path: &VerifiedPath) -> std::io::Result<VerifiedPath> {
     }
 }
 
-/// Get the mount directory of the pack `name`
-/// (`<data_dir>/share/all/packs/<name>/`). Creates it if it does not exist.
+/// Get the mount directory of the pack `name` in the share `share`
+/// (`<data_dir>/share/<share>/packs/<name>/`). Creates it if it does not
+/// exist.
 ///
 /// The pack's `config.lua` gets it as `pack.directory`. The pack keeps the
 /// host side of its mounts there (for example the agent settings and
-/// credential files). All sandboxes that use the pack share it.
-pub fn pack_mounts_dir(data_dir: &DataDir, name: &str) -> anyhow::Result<VerifiedPath> {
-    make_dir(&data_dir.packs.join(name)?)
+/// credential files). All sandboxes that use the pack with the same share
+/// use the same directory.
+/// Args:
+///  - `share`: Share name (see [`crate::packs::is_valid_share`]). The
+///    default share is [`crate::packs::DEFAULT_SHARE`].
+///  - `name`: Directory name of the pack (see
+///    [`crate::packs::PackMetadata::dir_name`])
+pub fn pack_mounts_dir(
+    data_dir: &DataDir,
+    share: &str,
+    name: &str,
+) -> anyhow::Result<VerifiedPath> {
+    // The config check refuses a share name that is not valid. Check again
+    // here, because the name becomes a part of a host path.
+    anyhow::ensure!(
+        crate::packs::is_valid_share(share),
+        messages::config::pack_share_invalid_name(share)
+    );
+    make_dir(&data_dir.share.join(share)?.join("packs")?.join(name)?)
 }
 
 /// Get the path of the CLI RPC Unix socket for the sandbox at `sandbox_dir`.

@@ -1091,6 +1091,22 @@ pub mod config {
         )
     }
 
+    /// Problem when `share` of a pack entry is not a valid share name.
+    pub fn pack_share_invalid(
+        name: impl Display,
+        value: impl Display,
+        origin: impl Display,
+    ) -> String {
+        format!(
+            "`packs.{name}.share` must be a string of 1 to 64 lowercase letters, digits, `-` or `_` that starts with a letter or a digit, not {value} (set in: {origin})"
+        )
+    }
+
+    /// Error when a pack directory gets a share name that is not valid.
+    pub fn pack_share_invalid_name(share: impl Display) -> String {
+        format!("share name `{share}` is not valid")
+    }
+
     /// Detail of a pack `version` that is a number below 1.
     pub const VERSION_BELOW_ONE: &str = "must be 1 or higher";
 
