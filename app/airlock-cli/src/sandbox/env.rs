@@ -39,7 +39,8 @@ pub struct EnvError {
 }
 
 impl EnvError {
-    fn new(name: &str, reason: impl fmt::Display) -> Self {
+    /// Make the problem `reason` of the entry `name`.
+    pub(crate) fn new(name: &str, reason: impl fmt::Display) -> Self {
         Self {
             name: name.to_string(),
             reason: reason.to_string(),
@@ -233,18 +234,7 @@ impl SandboxEnv {
                 messages::project::ENV_INJECT_NOT_MASKED,
             ));
         };
-        if secret.real.len() < MIN_INJECT_LEN {
-            return Err(EnvError::new(
-                name,
-                messages::project::env_inject_too_short(MIN_INJECT_LEN),
-            ));
-        }
-        // Without this check, a stray newline from a `.env` loader would
-        // pass startup and then break each request with an opaque 502.
-        if hyper::header::HeaderValue::from_str(&secret.real).is_err() {
-            return Err(EnvError::new(name, messages::project::ENV_INJECT_BAD_BYTES));
-        }
-        Ok(())
+        check_inject_value(name, &secret.real)
     }
 
     /// Number of entries.
@@ -261,6 +251,24 @@ impl SandboxEnv {
     pub fn masked_count(&self) -> usize {
         self.masked.len()
     }
+}
+
+/// Make sure that a network rule can inject `real` as the value of the
+/// masked entry `name`: it must have at least [`MIN_INJECT_LEN`] bytes and
+/// be a valid header value.
+pub fn check_inject_value(name: &str, real: &str) -> Result<(), EnvError> {
+    if real.len() < MIN_INJECT_LEN {
+        return Err(EnvError::new(
+            name,
+            messages::project::env_inject_too_short(MIN_INJECT_LEN),
+        ));
+    }
+    // Without this check, a stray newline from a `.env` loader would pass
+    // startup and then break each request with an opaque 502.
+    if hyper::header::HeaderValue::from_str(real).is_err() {
+        return Err(EnvError::new(name, messages::project::ENV_INJECT_BAD_BYTES));
+    }
+    Ok(())
 }
 
 /// Domain separator of the surrogate hash. Increase the version if the

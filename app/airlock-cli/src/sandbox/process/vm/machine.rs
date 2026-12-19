@@ -119,8 +119,9 @@ impl Vm {
             .await
     }
 
-    /// Serve `airlock exec`, `airlock network forward` and the monitor feed
-    /// on the `cli.sock` of the sandbox until shutdown. The shutdown removes
+    /// Serve `airlock exec`, `airlock network forward`, `airlock secrets
+    /// reload` and the monitor feed on the `cli.sock` of the sandbox until
+    /// shutdown. The shutdown removes
     /// the socket. The exec processes get the sandbox env with the overrides
     /// of the client.
     /// Args:
@@ -168,6 +169,10 @@ impl Vm {
                 network: self.network.clone(),
                 project_path: self.project.host_cwd.to_string(),
                 approvals,
+            },
+            cli_server::SecretUpdates {
+                live: self.network.secrets(),
+                env: self.project.config.env.clone(),
             },
             first,
         );

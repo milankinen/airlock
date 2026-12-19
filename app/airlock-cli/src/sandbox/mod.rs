@@ -42,7 +42,7 @@ submodules!(
 );
 
 pub use self::disk::{disk_id, ensure_disk, has_disk, reset_disk};
-pub use self::env::{EnvError, MaskedSecret, SandboxEnv};
+pub use self::env::{EnvError, MaskedSecret, SandboxEnv, check_inject_value};
 pub use self::load::{Project, open, resolve_env};
 pub use self::lock::SandboxLock;
 pub use self::lookup::{BOXES_DIR, FindOpts, Sandbox, Status, find, get, list};

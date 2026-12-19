@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use crate::config::config_values;
 use crate::network::rules::RuleSet;
+use crate::network::target::SecretSlot;
 use crate::packs::approval::Approved;
 use crate::sandbox::resolve_env;
 use crate::test_cfg::network::network_from_toml;
@@ -328,8 +329,8 @@ fn agent_packs_inject_host_tokens_that_exist() {
         expected.sort_unstable();
         for target in &inject {
             assert_eq!(target.port, Some(443), "{pack}");
-            let mut injected: Vec<(&str, &str)> = target
-                .secrets
+            let current: Vec<_> = target.secrets.iter().map(SecretSlot::current).collect();
+            let mut injected: Vec<(&str, &str)> = current
                 .iter()
                 .map(|s| (s.name.as_str(), s.real.as_str()))
                 .collect();

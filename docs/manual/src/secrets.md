@@ -23,6 +23,7 @@ Save, list, and remove secrets with the `airlock secrets` subcommand:
 airlock secrets add MY_API_TOKEN     # prompts for the value
 airlock secrets list                 # lists saved names + masked previews
 airlock secrets remove MY_API_TOKEN
+airlock secrets reload               # gives new values to the running sandbox
 ```
 
 The short aliases `secret`, `ls`, and `rm` also work.
@@ -49,6 +50,40 @@ inside the sandbox. The same substitution applies in Lua middleware
 The sandbox gets the real value. To keep the real value out of the
 sandbox, set `mask = true` on the entry (see
 [Masking](./configuration/env.md#masking)).
+
+## Update a secret of a running sandbox
+
+airlock reads the `[env]` values when the sandbox starts. A change in the
+vault or in the host env does not go into a sandbox that runs. For masked
+values that a network rule [injects](./configuration/network.md#injecting-masked-secrets),
+you can give the new values to the running sandbox with no restart:
+
+```sh
+airlock secrets add MY_API_TOKEN --stdin < new-token.txt
+airlock secrets reload
+```
+
+Run `reload` in the project directory or one of its subdirectories.
+airlock then does these steps:
+
+1. It reads the `[env]` templates of the injected secrets from the
+   running sandbox. These are the templates of the last `airlock start`.
+2. It expands the templates with the host env and the vault, as on
+   `airlock start`. It can ask for the vault passphrase.
+3. It gives the values to the sandbox. The next request uses the new
+   value, also on a connection that is open.
+
+- The sandbox keeps the surrogates. The new value can have a different
+  length. The surrogate changes only at the next start.
+- airlock checks all values first. If a value is shorter than 8
+  characters or not valid in an HTTP header, no value changes and the
+  command fails.
+- If an optional entry has no value now, the sandbox keeps its old value.
+  The command shows a warning.
+- `reload` changes only injected secrets. Unmasked entries and masked
+  entries that no rule injects change at the next start.
+- `reload` works also with the `disabled` vault, for templates that read
+  only the host env.
 
 ## Choosing a storage backend
 
@@ -133,7 +168,7 @@ scripts.
 
 ### `disabled` — vault turned off
 
-`airlock secrets` refuses to run. `${VAR}` templates resolve only
+`airlock secrets` refuses to run, except `reload`. `${VAR}` templates resolve only
 against the host env, and if a referenced name isn't set there,
 `airlock start` fails with a clear error. Registry auth re-prompts on
 every 401 (airlock never saves the credentials). The [network services](./configuration/network.md#network-services)

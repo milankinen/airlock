@@ -13,7 +13,7 @@ use anyhow::Context;
 use super::host::{HostPattern, PatternError};
 use super::http;
 use super::middleware::LogFn;
-use super::target::{InjectTarget, InjectedSecret, MiddlewareTarget, NetworkTarget};
+use super::target::{InjectTarget, LiveSecrets, MiddlewareTarget, NetworkTarget, SecretSlot};
 use crate::config::config_values::{Network, NetworkRule, RuleEnabled};
 use crate::sandbox::SandboxEnv;
 use crate::vault::Vault;
@@ -54,7 +54,10 @@ pub(crate) struct RuleSet {
     /// Masked secrets of each rule with `inject`, or the error text if the
     /// secrets are not available. A disabled rule can have an error. It
     /// shows when the rule is enabled.
-    secrets: BTreeMap<String, Result<Vec<InjectedSecret>, String>>,
+    secrets: BTreeMap<String, Result<Vec<SecretSlot>, String>>,
+    /// The slots of all injected secrets. Rule changes keep them, so an
+    /// update of a value applies to all rules.
+    live: LiveSecrets,
     /// Allow, deny and passthrough targets of the enabled rules.
     pub active: RuleTargets,
     /// Inject targets of the enabled rules.
@@ -73,22 +76,25 @@ impl RuleSet {
     ///   The rules, or error if a used rule has a pattern that is not valid
     ///   or a missing secret.
     pub(crate) fn new(config: &Network, env: &SandboxEnv) -> anyhow::Result<Self> {
+        let mut slots = BTreeMap::new();
         let secrets = config
             .rules
             .iter()
             .filter(|(_, r)| !r.inject.is_empty())
             .map(|(name, rule)| {
-                let secrets = rule_secrets(name, rule, env).map_err(|e| format!("{e:#}"));
+                let secrets =
+                    rule_secrets(name, rule, env, &mut slots).map_err(|e| format!("{e:#}"));
                 (name.clone(), secrets)
             })
             .collect();
-        Self::build(config.clone(), secrets)
+        Self::build(config.clone(), secrets, LiveSecrets::new(slots))
     }
 
     /// Compile the used rules of `config`.
     fn build(
         config: Network,
-        secrets: BTreeMap<String, Result<Vec<InjectedSecret>, String>>,
+        secrets: BTreeMap<String, Result<Vec<SecretSlot>, String>>,
+        live: LiveSecrets,
     ) -> anyhow::Result<Self> {
         let mut active = RuleTargets::default();
         let mut inject = Vec::new();
@@ -121,10 +127,16 @@ impl RuleSet {
         Ok(Self {
             config,
             secrets,
+            live,
             active,
             inject,
             on_demand,
         })
+    }
+
+    /// Get the live values of the injected secrets.
+    pub(crate) fn live_secrets(&self) -> LiveSecrets {
+        self.live.clone()
     }
 
     /// Get all rules of the config by name, as they apply now.
@@ -151,7 +163,7 @@ impl RuleSet {
         let mut config = self.config.clone();
         config.rules.insert(name.to_string(), rule);
         super::check_passthrough(&config)?;
-        Self::build(config, self.secrets.clone())
+        Self::build(config, self.secrets.clone(), self.live.clone())
     }
 }
 
@@ -223,6 +235,13 @@ pub fn resolve_middleware(
 }
 
 /// Get the masked secrets that one rule injects.
+/// Args:
+///  - `rule_name`, `rule`: The rule
+///  - `env`: Sandbox environment with the masked secrets
+///  - `slots`: Slots of the secrets of the rules before this one. A new
+///    secret gets a new slot here, so all rules share one slot for each
+///    secret.
+///
 /// Returns:
 ///   The secrets with no duplicates. Empty if all entries are omitted.
 ///   Error if a secret is missing.
@@ -230,8 +249,9 @@ fn rule_secrets(
     rule_name: &str,
     rule: &NetworkRule,
     env: &SandboxEnv,
-) -> anyhow::Result<Vec<InjectedSecret>> {
-    let mut secrets: Vec<InjectedSecret> = Vec::with_capacity(rule.inject.len());
+    slots: &mut BTreeMap<String, SecretSlot>,
+) -> anyhow::Result<Vec<SecretSlot>> {
+    let mut secrets: Vec<SecretSlot> = Vec::with_capacity(rule.inject.len());
     for name in &rule.inject {
         // Config loading makes sure that each name is a masked `[env]`
         // entry and that no injecting rule is `passthrough`.
@@ -245,8 +265,11 @@ fn rule_secrets(
         let Some(secret) = env.masked(name) else {
             anyhow::bail!(crate::messages::network::inject_not_masked(rule_name, name));
         };
-        if !secrets.iter().any(|s| s.name == *name) {
-            secrets.push(InjectedSecret::new(secret.clone()));
+        if !secrets.iter().any(|s| s.name() == name) {
+            let slot = slots
+                .entry(name.clone())
+                .or_insert_with(|| SecretSlot::new(secret.clone()));
+            secrets.push(slot.clone());
         }
     }
     Ok(secrets)
@@ -259,7 +282,7 @@ fn rule_secrets(
 fn inject_targets(
     rule_name: &str,
     allow: &[String],
-    secrets: &[InjectedSecret],
+    secrets: &[SecretSlot],
 ) -> anyhow::Result<Vec<InjectTarget>> {
     let mut targets = Vec::new();
     // All entries are omitted. Then the rule is a plain allow rule.

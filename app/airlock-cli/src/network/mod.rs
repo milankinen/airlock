@@ -3,6 +3,7 @@
 //! Decides for each outgoing sandbox connection if it is allowed, and how to
 //! relay it to the upstream server. The proxy can also:
 //!  * change the network policy while the sandbox runs
+//!  * change the real values of injected secrets while the sandbox runs
 //!  * send monitor events about connections and traffic
 //!  * tell the guest about denied connections
 
@@ -45,8 +46,9 @@ use self::host_socket::HostSocket;
 use crate::config::config_values::Policy;
 use crate::network::http::middleware::CompiledMiddleware;
 use crate::network::interceptor::Interceptor;
+pub(crate) use crate::network::target::LiveSecrets;
 use crate::network::target::{
-    InjectTarget, InjectedSecret, MiddlewareTarget, NetworkTarget, ResolvedTarget,
+    InjectTarget, MiddlewareTarget, NetworkTarget, ResolvedTarget, SecretSlot,
 };
 use crate::sandbox::Project;
 
@@ -322,6 +324,7 @@ pub(crate) struct NetworkState {
 pub struct NetworkHandle {
     control: NetworkControl,
     events: broadcast::Sender<airlock_monitor::NetworkEvent>,
+    secrets: LiveSecrets,
 }
 
 impl NetworkHandle {
@@ -334,6 +337,12 @@ impl NetworkHandle {
     /// Subscribe to network events.
     pub fn events(&self) -> broadcast::Receiver<airlock_monitor::NetworkEvent> {
         self.events.subscribe()
+    }
+
+    /// Get the live values of the injected secrets. Clients of the
+    /// running sandbox update them.
+    pub fn secrets(&self) -> LiveSecrets {
+        self.secrets.clone()
     }
 }
 
@@ -406,12 +415,14 @@ impl Network {
     }
 
     /// Get the parts of the network that stay available after the network
-    /// is served: the live control and the event stream. Call this before
-    /// [`crate::rpc::serve_network`] consumes the network.
+    /// is served: the live control, the event stream and the injected
+    /// secrets. Call this before [`crate::rpc::serve_network`] consumes the
+    /// network.
     pub fn handle(&self) -> NetworkHandle {
         NetworkHandle {
             control: self.control(),
             events: self.events.clone(),
+            secrets: self.rules.borrow().live_secrets(),
         }
     }
 
@@ -616,8 +627,8 @@ impl Network {
 
     /// Collect the masked secrets of all inject targets that match
     /// `host:port`, with no duplicate variable names.
-    fn collect_secrets(&self, host: &Host, port: u16) -> Vec<InjectedSecret> {
-        let mut out: Vec<InjectedSecret> = Vec::new();
+    fn collect_secrets(&self, host: &Host, port: u16) -> Vec<SecretSlot> {
+        let mut out: Vec<SecretSlot> = Vec::new();
         add_secrets(&self.rules.borrow().inject, host, port, &mut out);
         out
     }
@@ -713,12 +724,12 @@ pub(crate) fn add_secrets(
     targets: &[InjectTarget],
     host: &Host,
     port: u16,
-    out: &mut Vec<InjectedSecret>,
+    out: &mut Vec<SecretSlot>,
 ) {
     // Each entry is a shared handle. Thus this clones only pointers.
     for target in targets.iter().filter(|t| t.matches(host, port)) {
         for s in &target.secrets {
-            if !out.iter().any(|o| o.name == s.name) {
+            if !out.iter().any(|o| o.name() == s.name()) {
                 out.push(s.clone());
             }
         }

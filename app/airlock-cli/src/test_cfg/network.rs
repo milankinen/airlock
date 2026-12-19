@@ -268,11 +268,18 @@ pub fn network_from_toml(toml: &str) -> anyhow::Result<ConfigNetwork> {
 /// [`network_from_toml`] with `dir` as the project dir and the home dir.
 /// The project dir is shared, so the sandbox can write it.
 pub fn network_in_project(toml: &str, dir: &Path) -> anyhow::Result<ConfigNetwork> {
+    let vault = crate::vault::Vault::for_storage_type(crate::vault::VaultStorageType::Disabled);
+    network_with_vault(toml, dir, vault)
+}
+
+/// [`network_in_project`] that resolves `[env]` with `vault`.
+pub fn network_with_vault(
+    toml: &str,
+    dir: &Path,
+    vault: crate::vault::Vault,
+) -> anyhow::Result<ConfigNetwork> {
     let config = super::resolve_project_toml(toml)?.values;
-    let context = super::test_context(
-        dir,
-        crate::vault::Vault::for_storage_type(crate::vault::VaultStorageType::Disabled),
-    );
+    let context = super::test_context(dir, vault);
     let env = crate::sandbox::resolve_env(&config, &context.vault)?;
     let (ca_cert, ca_key) = crate::sandbox::load::new_ca_pem().unwrap();
     let project = Project {
