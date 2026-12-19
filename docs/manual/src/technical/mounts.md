@@ -20,7 +20,7 @@ The full set of shares present at boot:
 
 airlock creates `files/rw` / `files/ro` only when the project has at
 least one file mount of that kind. It creates `imports` only when file
-drops are on (see [File attachments](../usage/file-attachments.md)). The
+drops are on (see [File imports](./file-imports.md)). The
 guest mounts it at `/airlock/imports`.
 
 ### File owners

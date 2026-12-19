@@ -48,6 +48,7 @@
     - [VM init](./technical/vm-init.md)
     - [Container execution](./technical/container-execution.md)
     - [Mounts](./technical/mounts.md)
+    - [File imports](./technical/file-imports.md)
     - [I/O security](./technical/io-security.md)
     - [Networking](./technical/networking.md)
     - [Approval dialogs](./technical/approvals.md)
