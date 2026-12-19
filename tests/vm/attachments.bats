@@ -14,7 +14,8 @@ setup_file() {
     export DROP_DIR OUTSIDE_FILE
     mkdir -p "$DROP_DIR" "$TEST_HOME/.airlock"
     echo "not allowed" > "$OUTSIDE_FILE"
-    cat > "$TEST_HOME/.airlock/settings.toml" <<EOF
+    # Append, so that the data_dir of the shared setup stays.
+    cat >> "$TEST_HOME/.airlock/settings.toml" <<EOF
 [vault]
 storage = "disabled"
 
