@@ -223,7 +223,32 @@ impl Imports {
             return bytes;
         };
         let imports = self.clone();
-        match tokio::task::spawn_blocking(move || imports.import(&paths)).await {
+        // An unquoted file manager path may also parse as a shell drop.
+        // Never silently substitute a different file for an existing path.
+        let literal = std::str::from_utf8(&bytes)
+            .ok()
+            .filter(|text| {
+                text.starts_with('/')
+                    && !text.chars().any(char::is_control)
+                    && (paths.len() != 1 || paths[0] != *text)
+            })
+            .map(str::to_owned);
+        match tokio::task::spawn_blocking(move || {
+            if let Some(path) = literal {
+                match std::fs::symlink_metadata(path) {
+                    Ok(_) => bail!(messages::AMBIGUOUS_PATH),
+                    Err(err)
+                        if matches!(
+                            err.raw_os_error(),
+                            Some(libc::ENOENT | libc::ENOTDIR | libc::ENAMETOOLONG)
+                        ) => {}
+                    Err(err) => return Err(err.into()),
+                }
+            }
+            imports.import(&paths)
+        })
+        .await
+        {
             Ok(Ok(rewritten)) => rewritten.into_bytes(),
             Ok(Err(err)) => {
                 tracing::warn!("file drop not imported, the paste is sent unchanged: {err:#}");

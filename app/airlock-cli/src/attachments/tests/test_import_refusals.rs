@@ -128,3 +128,15 @@ fn symlinks_resolve_and_target_must_match_allowlist() {
     let err = fx.imports.import(&[link]).unwrap_err();
     assert!(format!("{err:#}").contains("allow"), "{err:#}");
 }
+
+/// Shell syntax in a literal filename must not select another file.
+#[tokio::test]
+async fn ambiguous_literal_paths_are_forwarded_unchanged() {
+    let fx = Fixture::new();
+    put(&fx.root, "ab.png", b"other");
+    for name in [r"a\b.png", "a'b'.png", r#"a"b".png"#] {
+        let path = put(&fx.root, name, b"literal").into_bytes();
+        assert_eq!(fx.imports.rewrite(path.clone()).await, path);
+    }
+    assert_eq!(fx.published(), 0);
+}

@@ -332,6 +332,8 @@ pub mod attachments {
     pub const CLOSED: &str = "the file drop store of the sandbox is closed";
     /// Error when a source changes during its copy.
     pub const FILE_CHANGED: &str = "the dropped file changed during the copy, drop it again";
+    /// Error when shell parsing changes an existing literal path.
+    pub const AMBIGUOUS_PATH: &str = "the paste has both literal and shell interpretations";
     /// Error for a dropped path with a parent component.
     pub const PARENT_PATH: &str = "a path with `..` is not a dropped file";
     /// Context for a path resolution error.
