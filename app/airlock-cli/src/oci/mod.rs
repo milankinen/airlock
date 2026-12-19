@@ -1,13 +1,7 @@
-//! OCI image support.
+//! Prepare OCI images from Docker, Podman, or a registry.
 //!
-//! Gets the container image of a sandbox ready for the VM. The image can come
-//! from a local Docker or Podman engine or from a remote registry. The host
-//! keeps downloaded images and layers in a shared cache.
-//!
-//! Also supports:
-//!  * reading files from an image, for example the OS release information
-//!  * running the user's command in a login shell
-//!  * removing cached images and layers that no sandbox uses
+//! Sandboxes and templates share cached images and layers. Each owner records
+//! its own image reference and the digest used to find the cached image.
 
 mod credentials;
 mod docker;
@@ -39,137 +33,100 @@ use crate::util::verified_path::{self, Refusal, VerifiedPath};
 use crate::vault::Vault;
 use crate::{cache, cli, messages};
 
-/// The `PATH` of a container whose image sets none.
+/// Default container PATH when the image omits it.
 pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-/// Largest file that the host reads from a layer (for example `etc/passwd`,
-/// `etc/group` or `etc/os-release`). Real files are a few KB. A larger file
-/// counts as "no records" and is not read, so an image cannot control how
-/// much memory these reads use.
+/// Limit host memory use when reading account and OS metadata from a layer.
 const MAX_LAYER_RECORD_FILE: u64 = 1024 * 1024;
 
-/// Largest cached image file that the host reads. Real files are a few KB.
-/// Defense in depth against a bad cache entry.
+/// Ignore cached image metadata larger than this limit.
 const MAX_IMAGE_FILE: u64 = 4 * 1024 * 1024;
 
-/// Counter that makes the temp names of image file writes unique in a
-/// process.
+/// Per-process sequence number for temporary image files.
 static IMAGE_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Image metadata that configures the container process. [`prepare`]
-/// returns it.
+/// Image metadata before sandbox mounts, environment and command overrides.
 ///
-/// This type has no mounts, disk setup, `[env]` overrides or command
-/// overrides. `vm::start` adds mounts, disks and env (from the resolved
-/// `SandboxEnv`). `sandbox::main_argv` adds command overrides.
-///
-/// Stored on disk at `images/<digest>`, wrapped in [`CachedImage`]. The
-/// image record of each sandbox and template names the digest that it uses.
+/// The cache stores this metadata by digest. Each owner supplies its own name.
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct OciImage {
-    /// OCI image digest. The supervisor uses it to detect image changes.
+    /// Platform manifest digest or local engine image ID used as the cache key.
     pub image_id: String,
-    /// Image reference that the user configured (e.g. `alpine:3.20`).
-    // Not in the cache entry: sandboxes with different names for one digest
-    // share the entry. An older entry has the name and it is ignored.
+    /// Full image reference, including any digest pin. Different references
+    /// can share a cache entry, so the name is omitted from the cached JSON.
     #[serde(skip)]
     pub name: String,
-    /// Layer keys, topmost first. Each key is a versioned layer name
-    /// ([`cache::layer_key`]). It is the directory name under
-    /// `<data>/oci/layers/<key>` and the guest mount path
-    /// `/mnt/layers/<key>`.
+    /// Versioned layer keys in overlay mount order, topmost first.
+    /// Each key names both the host cache directory and the guest mount.
     pub image_layers: Vec<String>,
-    /// Container home directory from the image's user record (e.g. `/root`).
-    /// For `~` expansion of guest paths, use [`effective_container_home`].
-    /// The user can override `HOME` in `[env]`, and `~` must then expand to
-    /// the same path as `$HOME` in the sandbox.
+    /// Home directory from the image's passwd file. Use [`effective_container_home`]
+    /// for guest paths that support a HOME override.
     pub container_home: String,
-    /// Container uid (from image config).
+    /// Resolved user ID.
     pub uid: u32,
-    /// Container gid (from image config).
+    /// Resolved group ID.
     pub gid: u32,
-    /// Image entrypoint and cmd merged. `/bin/sh` if both are empty.
-    /// Has no command overrides (`sandbox::main_argv` adds them).
+    /// Image entrypoint followed by its arguments, defaulting to `/bin/sh`.
     pub cmd: Vec<String>,
-    /// Base defaults (`PATH`, `TERM`, `HOME`) and the image env.
-    /// Has no `[env]` overrides (`vm::start` adds them from `SandboxEnv`).
+    /// Image environment with defaults for PATH, TERM and HOME.
     pub env: Vec<String>,
-    /// The raw `USER` string from the image config (`""` if the image sets
-    /// none).
+    /// Original image `USER` value, or an empty string if unset.
     pub user: String,
 }
 
-/// What [`prepare`] does when the configured image resolves to a digest
-/// that is different from the digest the sandbox was created with.
+/// How [`prepare`] handles a different image digest on an existing disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnImageChange {
-    /// Ask the user to re-create the sandbox, continue with the current one,
-    /// or abort.
+    /// Ask whether to recreate, keep the current image or abort.
     Ask,
-    /// Re-create the sandbox without a question (`--yes`).
+    /// Recreate without prompting.
     Recreate,
-    /// Stop with [`ImageChangeStop::NeedsTerminal`] because nobody can answer.
+    /// Return [`ImageChangeStop::NeedsTerminal`] instead of prompting.
     Refuse,
 }
 
-/// What [`prepare`] did with the image of the sandbox.
+/// How image selection affects the sandbox disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageChange {
-    /// The image is the one the sandbox was created with (or the sandbox
-    /// had no image yet).
+    /// The digest matches or there is no previous image or disk to replace.
     Unchanged,
-    /// The image changed and the sandbox must be re-created. The caller
-    /// deletes the sandbox disk and the install records.
+    /// The old disk was removed. The caller must recreate the sandbox.
     Recreate,
-    /// The image changed, and the sandbox continues with its old image.
+    /// The user kept the previous image and its record.
     KeepOld,
-    /// The image changed and the sandbox was to continue with its old
-    /// image, but the old image is not complete in the cache any more.
-    /// The sandbox continues with the new image.
+    /// The previous image was incomplete, so preparation used the new image.
     OldImageGone,
 }
 
-/// Why [`prepare`] stopped early. A typed error inside the `anyhow::Error`.
+/// Reasons [`prepare`] can stop during image selection or download.
 #[derive(Debug, thiserror::Error)]
 pub enum ImageChangeStop {
-    /// There is no terminal for the question, and no `--yes`.
+    /// The change requires confirmation and no terminal is available.
     #[error("{}", crate::messages::oci::IMAGE_CHANGED_NEEDS_TERMINAL)]
     NeedsTerminal,
-    /// The user chose abort (or pressed Esc).
+    /// The user aborted the change.
     #[error("{}", crate::messages::oci::ABORTED_BY_USER)]
     Aborted,
-    /// Ctrl+C during the question or the image download.
+    /// The user interrupted preparation.
     #[error("{}", crate::messages::cli::PROMPT_INTERRUPTED)]
     Interrupted,
 }
 
-/// The prepared image of a sandbox, and what happened to the old one.
+/// Image selected for this run and the result of change detection.
 pub struct PreparedImage {
-    /// The image that the sandbox uses.
+    /// Image to boot.
     pub image: OciImage,
-    /// What [`prepare`] did with the image of the sandbox.
+    /// Outcome of comparing the resolved image with the recorded one.
     pub change: ImageChange,
-    /// A digest that pins the image in the configured reference
-    /// (`<name>@<digest>`): the registry digest of an image from a registry.
-    /// `None` if the image came from the cache without a resolution, or from
-    /// a local engine.
+    /// Platform manifest digest for pinning a registry reference.
+    /// Cache-only and local engine results have no pin.
     pub pin: Option<String>,
 }
 
-/// Resolve, download and prepare the OCI image for a sandbox.
-/// Args:
-///  - `db`: The airlock database with the image records
-///  - `data_dir`: Airlock data directory
-///  - `owner`: Owner of the image record (the sandbox)
-///  - `sandbox_dir`: Directory of the sandbox
-///  - `image_cfg`: Configured image reference and pull settings
-///  - `vault`: Vault that holds the registry credentials
-///  - `on_change`: What to do if the image digest changed since the sandbox
-///    was created.
+/// Select an image for this start and ensure its layers are cached.
 ///
-/// Returns:
-///   The prepared image and what happened to the old image, or error.
-///   Stops with [`ImageChangeStop`] if the user aborts or nobody can answer.
+/// Compare resolved digests before downloading. Keeping the current image
+/// preserves its record so the next start can reconsider the requested change.
 pub async fn prepare(
     db: &Db,
     data_dir: &DataDir,
@@ -186,17 +143,10 @@ pub async fn prepare(
         pin: None,
     };
 
-    // For the cached image, the pin and the change detection.
     let stored = record::get(db, owner).await?;
     let cached = sandbox_image(data_dir, stored.as_ref(), image_cfg);
 
-    // Fast path: use the cached image and skip the network request that
-    // resolves the tag to a digest.
-    //
-    // `if-changed` does not use this shortcut on purpose. The network request
-    // is the purpose of that policy. A digest-pinned reference always takes
-    // the fast path: it names one immutable image, so there is nothing to
-    // detect. Keeping an old image leaves its original reference intact.
+    // Recheck mutable tags under `if-changed`. A matching pin is immutable.
     if let Some(img) = cached.clone()
         && (image_cfg.pull_policy == PullPolicy::IfNotPresent
             || image_cfg.pinned_digest().is_some())
@@ -211,8 +161,8 @@ pub async fn prepare(
         .parse::<oci_client::Reference>()
         .map_or_else(|_| image_name.clone(), |r| r.resolve_registry().to_string());
 
-    // The pinned try never asks for credentials and falls back to the tag:
-    // a local image stores its image ID, which no registry knows.
+    // Try the recorded digest without prompting. If the registry cannot
+    // resolve it (for example, a local image ID), retry the configured tag.
     let resolved = match stored_pin(image_cfg, stored.as_ref()) {
         Some(pinned_cfg) => {
             match resolve_with_auth(vault, &pinned_cfg, &registry_host, false).await {
@@ -228,10 +178,7 @@ pub async fn prepare(
     let (mut image, auth) = match resolved {
         Ok(resolved) => resolved,
         Err(e) => {
-            // With `if-changed`, airlock contacted the source only to ask if
-            // a newer digest exists. If the registry is down or unreachable,
-            // the sandbox must not stop when its image is already complete
-            // on disk. Offer to continue with the cached image.
+            // Let the user keep a complete cached image when a refresh fails.
             let Some(img) = cached.filter(|_| !cli::is_interrupted()) else {
                 return Err(e);
             };
@@ -244,8 +191,7 @@ pub async fn prepare(
         }
     };
 
-    // Check for an image change before the download. Without a disk there
-    // is nothing to compare: a start that failed can leave a record.
+    // A failed start can leave a record without a disk to preserve.
     let mut change = ImageChange::Unchanged;
     let mut sweep = false;
     if let Some(old) = &stored
@@ -258,15 +204,9 @@ pub async fn prepare(
             OnImageChange::Refuse => return Err(ImageChangeStop::NeedsTerminal.into()),
         };
         if change == ImageChange::KeepOld {
-            // The old image must be *ready*, not only present. A sweep can
-            // remove the layer trees and keep the JSON. With the old digest,
-            // `ensure_image` then pulls the **new** image into the **old**
-            // digest entry. This corrupts the entry for all sandboxes that
-            // share it, and the `image_id` describes neither image.
-            // A return here makes this mismatch impossible. A digest gets to
-            // `ensure_image` only from the same resolution as its source.
-            // Keep the record intact so the next start checks the requested
-            // reference again, even when it is pinned or uses if-not-present.
+            // A sweep can leave metadata without layers. Only reuse a complete
+            // image and leave its record unchanged. Never combine the old cache
+            // key with the newly resolved source.
             if let Some(image) = cached_image(data_dir, &old.digest, &old.name) {
                 prepare_cached_overlay(sandbox_dir, &image)?;
                 return Ok(PreparedImage {
@@ -282,8 +222,8 @@ pub async fn prepare(
                 messages::oci::OLD_IMAGE_UNAVAILABLE
             );
         } else {
-            // Reset the disk before the record changes. If the download
-            // fails, the next start then sees no disk and no old image.
+            // Remove the old disk before publishing the new digest so a failed
+            // download cannot pair the old disk with the new image.
             let pinned = sandbox_dir.to_path().and_then(PinnedDir::pin)?;
             crate::sandbox::reset_disk(&pinned)?;
             cli::log!(
@@ -295,9 +235,7 @@ pub async fn prepare(
         }
     }
 
-    // Write the record before the download. Thus a sweep of another process
-    // keeps the new image of this sandbox, and keeps the old image only if
-    // another owner uses it.
+    // Claim the digest before downloading so a concurrent sweep preserves it.
     record::set(
         db,
         owner,
@@ -308,14 +246,11 @@ pub async fn prepare(
     )
     .await?;
     if sweep {
-        // GC: remove images that no sandbox uses, and the layers that
-        // only those images used.
+        // Reclaim the previous image and layers if no other owner uses them.
         gc::sweep(db, data_dir).await;
     }
 
-    // A local image ID is not a registry digest, and a registry digest that
-    // the engine recorded is not the cached image ID. Thus only a registry
-    // image gets a pin.
+    // Local cache keys are engine IDs. Only registry manifests supply pins.
     let pin = match &image.source {
         ImageSource::Registry(_) => Some(image.digest.clone()),
         ImageSource::Local { .. } => None,
@@ -333,12 +268,7 @@ pub async fn prepare(
     })
 }
 
-/// Finish [`prepare`] with the cached image `image` of the configured
-/// name. Writes the image record of `owner`, makes sure that the overlay dir
-/// of `sandbox_dir` exists, and reports the cached image.
-///
-/// The fast path and the resolution-failure fallback both use this, so both
-/// leave the sandbox in the same state as a newly pulled image.
+/// Record a cache hit under the requested name and prepare the overlay.
 async fn use_cached_image(
     db: &Db,
     owner: &ImageOwner,
@@ -354,7 +284,7 @@ async fn use_cached_image(
     Ok(image)
 }
 
-/// Report the cached image and prepare the overlay without changing its record.
+/// Prepare the overlay without changing the image record.
 fn prepare_cached_overlay(sandbox_dir: &VerifiedPath, image: &OciImage) -> anyhow::Result<()> {
     cli::log!(
         "  {} {}",
@@ -375,25 +305,15 @@ fn is_sha256_digest(digest: &str) -> bool {
     })
 }
 
-/// Resolve the configured image reference to a digest and find working
-/// registry auth.
-/// Args:
-///  - `vault`: Vault that stores the registry credentials
-///  - `image_cfg`: Configured image reference
-///  - `registry_host`: Registry host for the credential lookup
-///  - `may_prompt`: Ask the user for credentials
-///
-/// Returns:
-///   The resolved image and the auth that worked, so the caller can use the
-///   same auth for the pull.
+/// Resolve the image and return the credentials to reuse for the pull.
+/// Save newly entered credentials only after successful resolution.
 async fn resolve_with_auth(
     vault: &Vault,
     image_cfg: &ImageRef,
     registry_host: &str,
     may_prompt: bool,
 ) -> anyhow::Result<(ResolvedImage, RegistryAuth)> {
-    // Try anonymous first, then the credentials in the vault, then ask the
-    // user. Try again until resolution succeeds or the user interrupts.
+    // On authentication failure, try saved credentials before prompting.
     let mut auth = RegistryAuth::Anonymous;
     let mut updated_creds = None;
     loop {
@@ -427,11 +347,8 @@ async fn resolve_with_auth(
     }
 }
 
-/// On-disk wrapper for a cached [`OciImage`]. Internally tagged, so the JSON
-/// has `"schema":"v3"` next to the image fields. The schema version changes
-/// together with [`crate::cache::LAYER_FORMAT`]. Thus after a layer format
-/// change, all old image JSON files fail to deserialize, which causes a
-/// clean pull.
+/// Versioned cache entry. Bump the schema with [`crate::cache::LAYER_FORMAT`]
+/// so images referencing obsolete layer keys become cache misses.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(tag = "schema")]
 enum CachedImage {
@@ -439,25 +356,14 @@ enum CachedImage {
     V3(OciImage),
 }
 
-/// Read a cached image JSON file.
-/// Returns:
-///   The file content, or `None` if the file is missing, cannot be read or
-///   is larger than [`MAX_IMAGE_FILE`].
+/// Read up to [`MAX_IMAGE_FILE`] bytes. Treat oversized files and read errors as cache misses.
 fn read_image_json(path: &VerifiedPath) -> Option<String> {
     path.read_to_string_capped(MAX_IMAGE_FILE).ok()
 }
 
-/// Pin the stored digest of a sandbox that has no ready cache entry (after
-/// a format change or a sweep). With `if-not-present`, a moved tag must not
-/// give an image change.
-/// Args:
-///  - `image_cfg`: Configured image
-///  - `stored`: Image record of the sandbox
-///
-/// Returns:
-///   The pinned reference, or `None` if no pin applies. Local engines get
-///   none: they store an image ID, not a registry digest. A changed name
-///   gets none: the old digest can exist in the repository of the new tag.
+/// For an unchanged `if-not-present` tag, try to recover a missing cache
+/// entry by its recorded digest before following a potentially moved tag.
+/// Only registry and automatic resolution support this retry.
 fn stored_pin(image_cfg: &ImageRef, stored: Option<&ImageRecord>) -> Option<ImageRef> {
     let ImageRecord { digest, name } = stored?;
     let pin = *name == image_cfg.name
@@ -474,10 +380,7 @@ fn stored_pin(image_cfg: &ImageRef, stored: Option<&ImageRecord>) -> Option<Imag
     })
 }
 
-/// Read a cached image JSON file and unwrap it into an [`OciImage`].
-/// Returns:
-///   The image, or `None` if the file is missing, cannot be read, or has an
-///   unknown schema version. Callers treat `None` as a cache miss.
+/// Treat invalid JSON and unsupported cache schemas as cache misses.
 fn read_cached_image(path: &VerifiedPath) -> Option<OciImage> {
     let data = read_image_json(path)?;
     let wrapped: CachedImage = serde_json::from_str(&data).ok()?;
@@ -485,15 +388,7 @@ fn read_cached_image(path: &VerifiedPath) -> Option<OciImage> {
     Some(image)
 }
 
-/// Like [`read_cached_image`], but all layers of the image must also exist
-/// on disk.
-/// Args:
-///  - `data_dir`: Airlock data directory
-///  - `path`: Cached image file
-///
-/// Returns:
-///   The image, or `None` if the file is missing or a sweep removed a layer.
-///   In both cases the caller must resolve the image again.
+/// Require a nonempty layer list and a cache directory for every layer.
 pub(crate) fn read_ready_image(data_dir: &DataDir, path: &VerifiedPath) -> Option<OciImage> {
     let image = read_cached_image(path)?;
     if image.image_layers.is_empty() {
@@ -506,8 +401,8 @@ pub(crate) fn read_ready_image(data_dir: &DataDir, path: &VerifiedPath) -> Optio
         .then_some(image)
 }
 
-/// Resume the recorded image without resolving the configured reference.
-/// The last run may have kept an older image. Only start reconciles changes.
+/// Resume the recorded image for `exec` or `acp`. The user may have kept an
+/// older image, so only `start` compares it with the requested reference.
 pub(crate) async fn load_sandbox_image(
     db: &Db,
     data_dir: &DataDir,
@@ -518,21 +413,17 @@ pub(crate) async fn load_sandbox_image(
         .and_then(|stored| cached_image(data_dir, &stored.digest, &stored.name)))
 }
 
-/// Get the cached image of a sandbox with the image record `stored`.
-/// Returns:
-///   The image with the configured name, or `None` if the record is for
-///   another name or digest, or the image is not complete on disk.
+/// Find a complete cached image matching the reference requested by `start`.
 fn sandbox_image(
     data_dir: &DataDir,
     stored: Option<&ImageRecord>,
     image_cfg: &ImageRef,
 ) -> Option<OciImage> {
     let digest = match (image_cfg.pinned_digest(), stored) {
-        // A pinned digest names one image, thus the name is not necessary.
-        // A new sandbox from a template uses this.
+        // A new sandbox can reuse a cached manifest by its digest alone.
         (Some(pinned), None) => pinned,
-        // The full reference includes any index pin. The cache key is
-        // the platform manifest digest or the local engine's image ID.
+        // An index pin matches the full reference. A direct manifest pin
+        // can also match the cache key under a different name.
         (pinned, Some(stored))
             if stored.name == image_cfg.name || pinned == Some(stored.digest.as_str()) =>
         {
@@ -543,7 +434,7 @@ fn sandbox_image(
     cached_image(data_dir, digest, &image_cfg.name)
 }
 
-/// The cache is shared by digest, so its name may belong to another sandbox.
+/// Verify the cache key and restore the caller's reference.
 fn cached_image(data_dir: &DataDir, digest: &str, name: &str) -> Option<OciImage> {
     let mut image = read_ready_image(data_dir, &cache::image_path(data_dir, digest).ok()?)?;
     if image.image_id != digest {
@@ -553,14 +444,11 @@ fn cached_image(data_dir: &DataDir, digest: &str, name: &str) -> Option<OciImage
     Some(image)
 }
 
-/// Write the cache file of the image `digest` atomically.
+/// Publish image metadata atomically by digest.
 fn write_cached_image(data_dir: &DataDir, digest: &str, image: &OciImage) -> anyhow::Result<()> {
-    // The path check also makes the images dir.
     let path = cache::image_path(data_dir, digest)?;
-    // Write to a temp file, then rename. The rename is the commit point,
-    // the same as in the layer cache. The temp name is unique for each
-    // process and write, so parallel writers never share a temp file. The
-    // sweep removes old temp files after a crash.
+    // Give each writer a private file until rename. A sweep cleans up
+    // temporary files left by interrupted writes.
     let tmp = cache::images_root(data_dir)?.join(format!(
         "{}.{}.{}.tmp",
         cache::digest_name(digest),
@@ -578,18 +466,8 @@ fn write_cached_image(data_dir: &DataDir, digest: &str, image: &OciImage) -> any
     Ok(written?)
 }
 
-/// Make an [`OciImage`] from the parsed OCI image config and the layer list.
-/// Args:
-///  - `data_dir`: Airlock data directory
-///  - `image_id`: Image digest
-///  - `name`: Configured image reference
-///  - `ordered_layers`: Layer keys, topmost first
-///  - `image_config`: Parsed OCI image config.
-///
-/// Returns:
-///   The image with uid/gid, command, env and home directory, or error if
-///   the image has no layers, or its user or home directory cannot be
-///   resolved.
+/// Build the container defaults from the image config and topmost-first layers.
+/// Require at least one layer and a resolvable user, group and home directory.
 fn build_oci_image(
     data_dir: &DataDir,
     image_id: String,
@@ -606,7 +484,6 @@ fn build_oci_image(
     let (uid, gid) = resolve_user(data_dir, &ordered_layers, user)?;
     let container_home = lookup_home_dir(data_dir, &ordered_layers, uid)?;
 
-    // Container command: entrypoint and cmd merged.
     let cmd: Vec<String> = {
         let mut a = Vec::new();
         if let Some(ep) = cfg.and_then(|c| c.entrypoint.as_ref()) {
@@ -621,7 +498,7 @@ fn build_oci_image(
         a
     };
 
-    // Environment: base defaults, then image env. No sandbox overrides here.
+    // Image variables override the defaults. Sandbox overrides apply later.
     let host_term = std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".to_string());
     let mut env: Vec<String> = vec![
         format!("PATH={DEFAULT_PATH}"),
@@ -649,37 +526,19 @@ fn build_oci_image(
     })
 }
 
-/// Resolve the home directory that `~` expands to in guest paths.
-/// Args:
-///  - `project`: Project with the resolved `[env]`
-///  - `image`: The prepared image.
-///
-/// Returns:
-///   The `HOME` value from `[env]` as the guest sees it, or the home
-///   directory from the image's user record if `[env]` does not set `HOME`.
+/// Return the home directory for guest `~` expansion, honoring a HOME override.
 pub fn effective_container_home(project: &Project, image: &OciImage) -> String {
-    // `~` must expand to the same path as `$HOME` in the sandbox. Example:
-    // a `target = "~/foo"` mount with `[env].HOME = "/x"`. If `~` expands
-    // to the image home (`/root`), the shell sees `$HOME` as `/x`. Paths
-    // then go to the wrong place, and tools that convert a mount path back
-    // to `~` form do not match the real mount.
-    //
-    // `SandboxEnv::resolve` already did the `${VAR}` substitution (in
-    // `sandbox::open` or `Project::with_config`).
     project
         .env
         .guest_value("HOME")
         .map_or_else(|| image.container_home.clone(), str::to_string)
 }
 
-/// Wrap a command so that it runs in a login shell.
-///
-/// A lone shell binary (`sh`, `bash`, etc.) gets `-l` at the end. Other
-/// commands become `bash -l -c 'exec "$0" "$@"' cmd args...`, which passes
-/// the arguments without quoting.
+/// Run a lone shell with `-l`. For other commands, pass arguments to a Bash
+/// login shell as positional parameters so Bash preserves argument boundaries.
 pub(crate) fn apply_login_shell(cmd: Vec<String>) -> Vec<String> {
     let is_lone_shell = cmd.len() == 1 && {
-        // The command is a guest path. Use its last name.
+        // Match the basename of the guest executable.
         let name = cmd[0]
             .trim_end_matches('/')
             .rsplit('/')
@@ -703,25 +562,11 @@ pub(crate) fn apply_login_shell(cmd: Vec<String>) -> Vec<String> {
     }
 }
 
-/// Resolve an image `USER` string to a numeric uid and gid.
+/// Resolve the image's `USER` into numeric user and group IDs.
 ///
-/// The OCI image spec allows `user`, `uid`, `user:group`, `uid:gid`,
-/// `uid:group` and `user:gid`. Names are looked up in the image's own
-/// `/etc/passwd` and `/etc/group` (with [`lookup_layer_record`]), the same
-/// as Docker does. A user without a group part gets the primary gid of
-/// that user from `passwd`. An empty string means root, the same as for an
-/// image that does not set `USER`.
-///
-/// A name that no layer declares is an error, not a fallback to root. The
-/// image author wrote `USER` to prevent root access for an unprivileged
-/// user, so a silent change to root is not acceptable.
-/// Args:
-///  - `data_dir`: Airlock data directory
-///  - `layer_keys`: Layer keys, topmost first
-///  - `user`: The `USER` string from the image config.
-///
-/// Returns:
-///   The `(uid, gid)` pair, or error if a name is not found.
+/// An empty user selects root. Without an explicit group, use the primary
+/// group from passwd or GID 0 when unavailable. Unknown names are errors
+/// because silently falling back to root could grant unintended privileges.
 fn resolve_user(
     data_dir: &DataDir,
     layer_keys: &[String],
@@ -732,8 +577,7 @@ fn resolve_user(
         None => (user, None),
     };
 
-    // Each passwd record is `name:pw:uid:gid:gecos:home:shell`. A match
-    // gives `(uid, primary gid)`.
+    // Passwd fields begin with name, password, UID and primary GID.
     let passwd_record = |matches: &dyn Fn(&[&str]) -> bool| {
         lookup_layer_record(data_dir, layer_keys, "etc/passwd", |f| {
             if f.len() >= 4 && matches(f) {
@@ -759,7 +603,7 @@ fn resolve_user(
         None | Some("") => primary_gid.unwrap_or(0),
         Some(g) => resolve_group(data_dir, layer_keys, g)?,
     };
-    // 4294967295 is not a valid id: the kernel refuses it in id maps.
+    // The kernel reserves `u32::MAX` in user and group ID mappings.
     anyhow::ensure!(
         uid != u32::MAX && gid != u32::MAX,
         messages::oci::invalid_user_id(user)
@@ -768,13 +612,11 @@ fn resolve_user(
     Ok((uid, gid))
 }
 
-/// Resolve the group part of a `USER` string. A numeric gid is used as it
-/// is. A name is looked up in the image's `/etc/group`.
+/// Accept a numeric GID or look up a group name in the image.
 fn resolve_group(data_dir: &DataDir, layer_keys: &[String], group: &str) -> anyhow::Result<u32> {
     if let Ok(gid) = group.parse::<u32>() {
         return Ok(gid);
     }
-    // Each group record is `name:pw:gid:members`.
     lookup_layer_record(data_dir, layer_keys, "etc/group", |f| {
         if f.len() >= 3 && f[0] == group {
             f[2].parse::<u32>().ok()
@@ -785,8 +627,7 @@ fn resolve_group(data_dir: &DataDir, layer_keys: &[String], group: &str) -> anyh
     .ok_or_else(|| messages::oci::group_not_found(group))
 }
 
-/// Ask the user what to do with the changed image of an existing sandbox.
-/// Esc and abort stop with [`ImageChangeStop::Aborted`].
+/// Ask whether to recreate the sandbox, keep its image or abort.
 fn ask_image_changed() -> anyhow::Result<ImageChange> {
     let question = Choose {
         title: messages::oci::IMAGE_CHANGED_TITLE,
@@ -817,13 +658,8 @@ fn ask_image_changed() -> anyhow::Result<ImageChange> {
     }
 }
 
-/// Ask the user if airlock uses the cached image after a resolution failure.
-/// Returns:
-///   `true` to continue with the cached image. `false` to stop (the
-///   default, Esc, or no terminal).
+/// Use the cached image only with explicit consent after a failed refresh.
 fn prompt_resolution_failed(err: &anyhow::Error) -> anyhow::Result<bool> {
-    // Non-interactive runs stop. A resolution failure is a real error, and a
-    // silent change to a possibly old image in CI would hide it.
     if !cli::is_interactive() {
         return Ok(false);
     }
@@ -849,8 +685,8 @@ fn prompt_resolution_failed(err: &anyhow::Error) -> anyhow::Result<bool> {
     }
 }
 
-/// Resolve the configured image to a digest and config. Tries the local
-/// engines first (as `resolution` allows), then the registry.
+/// Try the configured sources in order. Automatic resolution checks Docker,
+/// then Podman, then the registry.
 async fn resolve_image(
     image_cfg: &crate::config::config_values::ImageRef,
     auth: &RegistryAuth,
@@ -871,9 +707,7 @@ async fn resolve_image(
     for engine in engines {
         match resolve_local(engine, image_ref, pinned) {
             Ok(Some(resolved)) => return Ok(resolved),
-            // The image is local but not usable. With a single engine there
-            // is no other source, so show the reason, not a generic
-            // "not found".
+            // With no fallback source, report why the local image was unusable.
             Err(reason) if local_only => anyhow::bail!(reason),
             Err(reason) => cli::log!(
                 "  {} {}",
@@ -890,8 +724,7 @@ async fn resolve_image(
     }
 
     let reg = registry::resolve(image_ref, auth, image_cfg.insecure).await?;
-    // A pin can name the multi-platform index or the platform manifest from
-    // it. Users can correctly copy both from a registry.
+    // Accept either the index digest or the selected platform manifest digest.
     if let Some(want) = pinned
         && reg.digest != want
         && reg.list_digest.as_deref() != Some(want)
@@ -918,23 +751,14 @@ async fn resolve_image(
     })
 }
 
-/// Try to resolve the image from a local engine.
-/// Args:
-///  - `engine`: `docker` or `podman`
-///  - `image_ref`: Configured image reference
-///  - `pinned`: Pinned digest of the reference, if any.
-///
-/// Returns:
-///   The resolved image. `Ok(None)` if the image is not there (or the engine
-///   is not installed). `Err(reason)` if the image is there but not usable.
-///   The caller decides if that is fatal or a reason to try the next source.
+/// Return `Ok(None)` if the engine or image is unavailable. An unusable
+/// local image returns a reason so the caller can decide whether to fall back.
 fn resolve_local(
     engine: &'static str,
     image_ref: &str,
     pinned: Option<&str>,
 ) -> Result<Option<ResolvedImage>, String> {
-    // `docker images` matches on repo:tag and does not know the `@sha256:…`
-    // suffix. Query without it and check the pin separately.
+    // Look up the local tag without the pin, then verify the pin separately.
     let query_ref = match pinned {
         Some(_) => image_ref
             .rsplit_once('@')
@@ -945,9 +769,8 @@ fn resolve_local(
         return Ok(None);
     };
 
-    // A local tag can point to a different image than the same tag in the
-    // registry. Check a pinned digest against the digests that the engine
-    // recorded at pull time. Do not trust the name.
+    // A local tag can differ from the registry tag. Check the engine's
+    // recorded repository digests before accepting a pinned image.
     if let Some(want) = pinned
         && !docker::repo_digests(engine, &image_id)
             .iter()
@@ -985,19 +808,15 @@ fn resolve_local(
     }))
 }
 
-/// An image resolved to a concrete digest, ready for download.
-///
-/// Invariant: `digest` names the image that `source` gives. Both come from
-/// a single [`resolve_image`] call. Do not combine them with other values.
-/// With a different digest, [`ensure_image`] writes the content of one
-/// image to the cache entry of a different image.
+/// Keep the digest and source from the same resolution together.
+/// Mixing them would cache one image under another image's digest.
 struct ResolvedImage {
     digest: String,
     config: OciConfig,
     source: ImageSource,
 }
 
-/// Where the content of a resolved image comes from.
+/// Source of the image layers.
 enum ImageSource {
     Local {
         engine: &'static str,
@@ -1006,21 +825,8 @@ enum ImageSource {
     Registry(Box<registry::RegistryImage>),
 }
 
-/// Make sure that all layers of the image are in the layer cache, and store
-/// the image metadata at `images/<digest>`.
-///
-/// The host has no merged rootfs. The guest makes the overlayfs directly
-/// from the per-layer cache. Registry and docker images both use
-/// [`layer::ensure_layer_cached`].
-/// Args:
-///  - `data_dir`: Airlock data directory
-///  - `resolved`: The resolved image. Local resolution sets its config here
-///  - `image_name`: Configured image reference
-///  - `auth`: Registry auth
-///  - `insecure`: Allow plain-HTTP registry access.
-///
-/// Returns:
-///   The cached image metadata, or error.
+/// Reuse a complete cache entry or fetch the layers and save the metadata.
+/// The guest mounts these layers directly. Local exports also supply the config.
 async fn ensure_image(
     data_dir: &DataDir,
     resolved: &mut ResolvedImage,
@@ -1030,8 +836,6 @@ async fn ensure_image(
 ) -> anyhow::Result<OciImage> {
     let image_path = cache::image_path(data_dir, &resolved.digest)?;
 
-    // Digest-keyed cache hit: a sibling project already pulled this image
-    // and all its layers are still on disk. Skip the pull.
     if let Some(mut cached) = read_ready_image(data_dir, &image_path) {
         cached.name = image_name.to_string();
         return Ok(cached);
@@ -1057,15 +861,7 @@ async fn ensure_image(
     Ok(image)
 }
 
-/// Export an image from a local engine and extract its layers into the
-/// shared per-layer cache. Ctrl+C stops the export.
-/// Args:
-///  - `data_dir`: Airlock data directory
-///  - `engine`: `docker` or `podman`
-///  - `image_ref`: Image reference without a digest pin.
-///
-/// Returns:
-///   The parsed image config and the layer keys, topmost first.
+/// Export a local image and return its config and topmost-first layer keys.
 async fn ensure_local_image(
     data_dir: &DataDir,
     engine: &'static str,
@@ -1092,10 +888,8 @@ async fn ensure_local_image(
         Ok::<_, anyhow::Error>(save)
     };
 
-    // The full pipeline (save and per-layer extract) runs against
-    // `cli::interrupted`. On Ctrl+C, the drop guard of the save side kills
-    // the docker child, and the extract loop stops at the current layer.
-    // The next GC sweep removes any partial `.tmp/` extraction.
+    // Cancellation stops scheduling layers. A blocking extraction already
+    // in progress can finish after the export future is dropped.
     let save = tokio::select! {
         res = pipeline => res?,
         () = cli::interrupted() => {
@@ -1111,8 +905,7 @@ async fn ensure_local_image(
         messages::oci::exported_from(engine)
     );
 
-    // Docker save manifests list layers bottom first. Overlayfs needs
-    // topmost first.
+    // Reverse the export order for the overlay mount.
     let mut ordered: Vec<String> = save
         .layer_digests
         .iter()
@@ -1122,16 +915,7 @@ async fn ensure_local_image(
     Ok((save.image_config, ordered))
 }
 
-/// Pull the layers of a registry image and extract them into the shared
-/// per-layer cache. Ctrl+C stops the pull.
-/// Args:
-///  - `data_dir`: Airlock data directory
-///  - `reg`: The resolved registry image
-///  - `auth`: Registry auth
-///  - `insecure`: Allow plain-HTTP registry access.
-///
-/// Returns:
-///   The layer keys, topmost first.
+/// Fetch missing registry layers and return all keys in overlay mount order.
 async fn ensure_registry_image(
     data_dir: &DataDir,
     reg: &registry::RegistryImage,
@@ -1167,8 +951,7 @@ async fn ensure_registry_image(
         let mp = cli::multi_progress();
         let reference = &reg.reference;
 
-        // One bar for each layer. Cached layers start full, so the display
-        // shows progress for the full image, not only for the downloads.
+        // Count cached layers toward the full image size.
         let fetch_set: std::collections::HashSet<usize> = to_fetch.iter().copied().collect();
         let bars: Vec<indicatif::ProgressBar> = layers
             .iter()
@@ -1185,7 +968,7 @@ async fn ensure_registry_image(
         let _spacer = cli::progress_spacer(&mp);
         let bars_ref = &bars;
 
-        // Download at most 3 layers at the same time.
+        // Limit concurrent layer downloads and extractions.
         let fetch = async {
             let mut stream = stream::iter(to_fetch.iter().copied())
                 .map(|i| async move {
@@ -1224,24 +1007,13 @@ async fn ensure_registry_image(
         );
     }
 
-    // OCI manifests list layers bottom first. Overlayfs needs topmost first.
+    // Reverse the manifest order for the overlay mount.
     let mut ordered: Vec<String> = layers.iter().map(|l| cache::layer_key(&l.digest)).collect();
     ordered.reverse();
     Ok(ordered)
 }
 
-/// Download one layer blob and extract it into the shared per-layer cache.
-///
-/// [`layer::ensure_layer_cached`] does nothing if the layer dir already
-/// exists. Thus the `to_fetch` filter in the caller only makes it faster.
-/// Correct operation does not need it.
-/// Args:
-///  - `data_dir`: Airlock data directory
-///  - `reference`: Image reference in the registry
-///  - `layer_desc`: Descriptor of the layer
-///  - `per_layer`: Progress bar of the layer
-///  - `auth`: Registry auth
-///  - `insecure`: Allow plain-HTTP registry access.
+/// Download a registry layer if needed and extract it into the shared cache.
 async fn fetch_and_extract_layer(
     data_dir: &DataDir,
     reference: &oci_client::Reference,
@@ -1257,14 +1029,12 @@ async fn fetch_and_extract_layer(
     let auth = auth.clone();
     let blocking_data_dir = data_dir.clone();
 
-    // `ensure_layer_cached` does blocking I/O (tar extraction), so it must
-    // not run on the async runtime. Thus pull the blob with async code into
-    // a temp file, then run the extraction in a blocking task.
+    // Download asynchronously, then run blocking tar extraction off the runtime.
     let layers_root = cache::layers_root(data_dir)?;
     let key = cache::layer_key(&digest);
     let download = layers_root.join(format!("{key}.download"))?;
 
-    // Same fast path as in `ensure_layer_cached`.
+    // Another pull may have finished since the caller checked the cache.
     if cache::layer_dir(data_dir, &key)?.is_dir() {
         return Ok(());
     }
@@ -1283,7 +1053,7 @@ async fn fetch_and_extract_layer(
         .await
         .and_then(|()| Ok(download_tmp.rename_to(&download)?));
         if pulled.is_err() {
-            // The name is unique, so no later pull reuses or removes it.
+            // Remove only this pull's temporary file.
             let _ = download_tmp.remove_file();
         }
         pulled?;
@@ -1294,8 +1064,7 @@ async fn fetch_and_extract_layer(
             &blocking_data_dir,
             &digest,
             |_tmp| {
-                // The async pull above made `.download`, so this fetch
-                // closure does not run. If it runs, fail with an error.
+                // Extraction expects the completed download to be present.
                 anyhow::bail!(messages::oci::LAYER_TARBALL_MISSING_AFTER_PULL)
             },
             Some(&per_layer),
@@ -1305,7 +1074,7 @@ async fn fetch_and_extract_layer(
     Ok(())
 }
 
-/// Format a byte count for humans (`B`, `KB` or `MB`).
+/// Format a byte count in B, KB or MB.
 fn format_size(bytes: i64) -> String {
     if bytes < 1024 {
         messages::oci::size_bytes(bytes)
@@ -1316,27 +1085,11 @@ fn format_size(bytes: i64) -> String {
     }
 }
 
-/// Find the first `:`-separated record in a file of the image layers.
+/// Search colon-separated records from the top layer down.
 ///
-/// Reads the individual layer trees under `<data>/oci/layers/`,
-/// because the host has no merged rootfs. This is less exact than real
-/// overlayfs:
-///  * A whiteout is an empty file. It has no matches, so the search
-///    continues in the next layer. This is safe for the usual images that
-///    never delete `/etc/passwd` in an upper layer.
-///  * If an upper layer *removed* a record from its copy of the file, the
-///    search still finds the record in a lower layer. The search continues
-///    past a file that exists but has no match. A merged rootfs stops there.
-///
-/// Args:
-///  - `data_dir`: Airlock data directory
-///  - `layer_keys`: Layer keys, topmost first
-///  - `rel_path`: File path in the layer (e.g. `etc/passwd`)
-///  - `pick`: Gets the fields of a line, and returns a value on a match.
-///
-/// Returns:
-///   The first match, and all layer copies of the file that were refused
-///   instead of read, with the reason.
+/// The host reads separate layer trees. An empty file, a whiteout or a
+/// file without a match lets the search continue, so it can find a record
+/// that the merged guest filesystem hides.
 fn lookup_layer_record<T>(
     data_dir: &DataDir,
     layer_keys: &[String],
@@ -1374,18 +1127,14 @@ fn lookup_layer_record<T>(
     })
 }
 
-/// Result of [`lookup_layer_record`]: the first match, and the layer copies
-/// that were refused instead of read. The refusals are important only if
-/// nothing matched. Then they show the difference between "this image is
-/// broken" and "airlock rejected this image", so they go into the error.
+/// First match and any read refusals encountered before it.
 struct Lookup<T> {
     value: Option<T>,
     ignored: Vec<String>,
 }
 
 impl<T> Lookup<T> {
-    /// Like `Option::ok_or_else`, but the error also lists the refused
-    /// layer files, so the user knows *why* nothing resolved.
+    /// Include refused reads in the error when no record matched.
     fn ok_or_else(self, not_found: impl FnOnce() -> String) -> anyhow::Result<T> {
         if let Some(value) = self.value {
             return Ok(value);
@@ -1399,28 +1148,11 @@ impl<T> Lookup<T> {
     }
 }
 
-/// Read a file from one layer tree. Refuse a read that goes outside that
-/// tree.
-///
-/// Tar extraction keeps the symlinks of a layer as they are, because they
-/// must resolve inside the *guest*. But here they resolve on the host. Thus
-/// an image can contain `etc/passwd -> /etc/passwd` (read the host users),
-/// `-> /dev/zero` (read until OOM) or `etc -> /` (both). Symlinks that stay
-/// in the layer (`etc/passwd -> ../usr/lib/passwd`) are correct and still
-/// resolve.
-/// Args:
-///  - `layer_dir`: Root directory of the layer tree
-///  - `rel_path`: File path in the layer.
-///
-/// Returns:
-///   The file content. `Ok(None)` if the layer has no such file. `Err` if
-///   the read was refused. Callers treat a refusal as "no records in this
-///   layer" and continue to the next layer, the same as for a whiteout. But
-///   they can report the refusal if nothing else resolves.
+/// Read a bounded regular file within one layer. Return `Ok(None)` when a
+/// path component cannot be inspected and report refused reads separately.
 fn read_layer_file(layer_dir: &VerifiedPath, rel_path: &str) -> Result<Option<String>, Refused> {
-    // Examine one component at a time. A check of the full path follows
-    // `etc -> /` to the host. Each symlink on the path resolves with the
-    // layer dir as its scope, so a link out of the layer is refused.
+    // Check each component so an intermediate symlink cannot redirect a
+    // guest path such as `etc/passwd` into the host filesystem.
     let mut path = layer_dir.clone();
     for component in rel_path.split('/') {
         let next = path
@@ -1459,11 +1191,8 @@ fn read_layer_file(layer_dir: &VerifiedPath, rel_path: &str) -> Result<Option<St
     Ok(Some(content))
 }
 
-/// Resolve the symlink `name` in the dir `parent` of a layer tree. An
-/// absolute target resolves from the layer root, as in the guest.
-/// Returns:
-///   The target, or the refusal if the target is outside `layer_dir` or
-///   does not exist.
+/// Resolve a guest symlink within its layer. Absolute targets start at the
+/// layer root. Reject escapes and targets that cannot be resolved here.
 fn resolve_layer_link(
     layer_dir: &VerifiedPath,
     parent: &VerifiedPath,
@@ -1473,8 +1202,7 @@ fn resolve_layer_link(
         |e: io::Error| Refused::unresolved(messages::oci::symlink_target_unresolved(e));
     let link = parent.join(name).map_err(unresolved)?;
     let link_target = link.read_link().map_err(unresolved)?;
-    // The rest of an absolute target resolves on the host. Thus an absolute
-    // link in it leaves the layer and is refused.
+    // Rebase the initial absolute target. Keep subsequent links inside the layer.
     let followed = match link_target.strip_prefix("/") {
         Ok(rel) => layer_dir.join_follow(rel, Some(layer_dir)),
         Err(_) => parent.join_follow(name, Some(layer_dir)),
@@ -1483,7 +1211,7 @@ fn resolve_layer_link(
         Some(Refusal::Outside) => Refused::suspicious(messages::oci::symlink_outside_layer(e)),
         _ => unresolved(e),
     })?;
-    // A link to a missing target resolves to the link itself.
+    // A dangling link can resolve to the link itself.
     match target.symlink_metadata() {
         Ok(meta) if !meta.file_type().is_symlink() => Ok(target),
         Ok(_) => Err(Refused::unresolved(
@@ -1495,20 +1223,15 @@ fn resolve_layer_link(
     }
 }
 
-/// Why a layer file was not read.
-///
-/// `suspicious` is `true` for things that an honest image never does: a
-/// symlink out of the layer, a directory or device instead of a file, or a
-/// file that is too large. It is `false` for a symlink whose target is in a
-/// different layer. That is a limit of per-layer reads, and a warning on
-/// each prepare is not useful.
+/// Account lookups warn about unsafe reads. Unresolved links may point into
+/// another layer, so they only produce debug messages.
 struct Refused {
     why: String,
     suspicious: bool,
 }
 
 impl Refused {
-    /// A refusal that an honest image never causes.
+    /// Report an unsafe or otherwise unexpected read failure.
     fn suspicious(why: String) -> Self {
         Self {
             why,
@@ -1516,7 +1239,7 @@ impl Refused {
         }
     }
 
-    /// A symlink whose target cannot be resolved in this layer.
+    /// Record a link that could not be resolved within this layer.
     fn unresolved(why: String) -> Self {
         Self {
             why,
@@ -1525,19 +1248,8 @@ impl Refused {
     }
 }
 
-/// Read a file from the image layers, topmost layer first.
-///
-/// Uses the same containment rules as the user lookup
-/// ([`read_layer_file`]). It skips a symlink out of its layer and a file
-/// that is too large. An empty file (a whiteout in the layer cache) also
-/// continues to the next layer.
-/// Args:
-///  - `data_dir`: Airlock data directory
-///  - `layer_keys`: Layer keys, topmost first
-///  - `rel_path`: File path in the image (e.g. `etc/os-release`).
-///
-/// Returns:
-///   The file content, or `None` if no layer has the file.
+/// Return the first readable, nonempty copy of a file, topmost layer first.
+/// Skip empty files, whiteouts and reads refused by [`read_layer_file`].
 pub fn read_image_file(
     data_dir: &DataDir,
     layer_keys: &[String],
@@ -1550,7 +1262,7 @@ pub fn read_image_file(
     read_file_in_layers(&dirs, rel_path)
 }
 
-/// [`read_image_file`] over explicit layer directories, topmost first.
+/// Search explicit layer directories in the supplied order.
 fn read_file_in_layers(layer_dirs: &[VerifiedPath], rel_path: &str) -> Option<String> {
     for dir in layer_dirs {
         match read_layer_file(dir, rel_path) {
@@ -1564,24 +1276,17 @@ fn read_file_in_layers(layer_dirs: &[VerifiedPath], rel_path: &str) -> Option<St
     None
 }
 
-/// The distribution identity of an image, from `os-release`.
+/// Distribution metadata from the image's `os-release` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OsRelease {
-    /// `ID`, e.g. `alpine`, `debian`, `ubuntu`.
+    /// Lowercase distribution ID, such as `alpine`.
     pub id: String,
-    /// `ID_LIKE`, split on whitespace, e.g. `["debian"]` for Ubuntu.
+    /// Lowercase distribution IDs from `ID_LIKE`, in file order.
     pub id_like: Vec<String>,
 }
 
-/// Read `etc/os-release` (or `usr/lib/os-release`, its usual link target)
-/// from the image layers.
-/// Args:
-///  - `data_dir`: Airlock data directory
-///  - `image`: The image to read
-///
-/// Returns:
-///   The distribution identity, or `None` if neither file exists or has no
-///   `ID`.
+/// Parse the first readable, nonempty `os-release` file, preferring `etc`
+/// over `usr/lib`. A missing or empty `ID` yields `None`.
 pub fn os_release(data_dir: &DataDir, image: &OciImage) -> Option<OsRelease> {
     ["etc/os-release", "usr/lib/os-release"]
         .iter()
@@ -1589,8 +1294,7 @@ pub fn os_release(data_dir: &DataDir, image: &OciImage) -> Option<OsRelease> {
         .and_then(|content| parse_os_release(&content))
 }
 
-/// Parse the `ID` and `ID_LIKE` keys of an os-release file (shell-style
-/// `KEY=value`, quotes optional).
+/// Read `ID` and `ID_LIKE` with optional single or double quotes.
 fn parse_os_release(content: &str) -> Option<OsRelease> {
     let mut id = None;
     let mut id_like = Vec::new();
@@ -1614,7 +1318,7 @@ fn parse_os_release(content: &str) -> Option<OsRelease> {
         .map(|id| OsRelease { id, id_like })
 }
 
-/// Look up a user's home directory by uid in the image's `/etc/passwd`.
+/// Find the home directory for a UID in the image's passwd file.
 fn lookup_home_dir(data_dir: &DataDir, layer_keys: &[String], uid: u32) -> anyhow::Result<String> {
     lookup_layer_record(data_dir, layer_keys, "etc/passwd", |f| {
         (f.len() >= 6 && f[2].parse::<u32>().ok() == Some(uid)).then(|| f[5].to_string())
