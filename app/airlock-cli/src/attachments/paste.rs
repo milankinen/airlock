@@ -86,6 +86,11 @@ impl Decoder {
         self.seen > 0 || self.paste.is_some() || self.control != Control::Ground
     }
 
+    /// A terminal reply can span multiple reads with long pauses.
+    pub(super) fn in_control_string(&self) -> bool {
+        matches!(self.control, Control::String | Control::StringEscape)
+    }
+
     /// Check if the decoder waits for the end of a paste.
     pub(super) fn in_paste(&self) -> bool {
         self.paste.is_some()
@@ -122,7 +127,7 @@ impl Decoder {
                 }
                 continue;
             }
-            if matches!(self.control, Control::String | Control::StringEscape) {
+            if self.in_control_string() {
                 self.control = self.control.next(byte);
                 continue;
             }

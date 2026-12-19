@@ -99,9 +99,11 @@ impl stdin::Server for Filter {
             if state.pending.is_none() {
                 state.pending = Some(read_source(self.source.clone()).boxed_local());
             }
-            // A paste can arrive in parts. Other partial state, for example
-            // the start of a marker, only needs a short wait.
-            let deadline = if state.decoder.in_paste() {
+            // Keep suppressing paste markers across delayed terminal reply
+            // fragments, but eventually recover from keys such as Alt+].
+            let deadline = if state.decoder.in_control_string() {
+                Duration::from_secs(5)
+            } else if state.decoder.in_paste() {
                 Duration::from_secs(2)
             } else {
                 Duration::from_millis(50)
@@ -257,6 +259,28 @@ mod tests {
                     // The stopped clock moves only while a timer waits.
                     assert_eq!(start.elapsed(), Duration::ZERO, "{key:?}");
                 }
+            })
+            .await;
+    }
+
+    /// A delayed window title reply must not trigger an import.
+    #[tokio::test]
+    async fn delayed_control_string_keeps_paste_markers_literal() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let fx = Fixture::new();
+                let path = put(&fx.root, "photo.png", b"image");
+                let (tx, client) = channel(&fx.imports, true);
+                send(&tx, b"\x1b]l").await;
+                assert_eq!(data(&client).await, b"\x1b]l");
+                let rest = format!("\x1b[200~{path}\x1b[201~\x07");
+                let delayed = async {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    send(&tx, rest.as_bytes()).await;
+                };
+                let (bytes, ()) = tokio::join!(data_until(&client, b"\x07"), delayed);
+                assert_eq!(bytes, rest.as_bytes());
+                assert_eq!(fx.published(), 0);
             })
             .await;
     }
